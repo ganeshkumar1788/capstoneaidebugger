@@ -1,0 +1,8 @@
+{
+  "board": "ESP32-DevKitC-V4 (Illustrative Sample)",
+  "mcu": "ESP32-WROOM-32",
+  "nets": [
+    { "net": "I2C_SDA", "mcuPin": "IO21", "pullup": "4.7k to 3V3", "target": "BME280.SDI" },
+    { "net": "I2C_SCL", "mcuPin": "IO22", "pullup": "4.7k to 3V3", "target": "BME280.SCK" }
+  ]
+}
