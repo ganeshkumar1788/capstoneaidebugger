@@ -6,6 +6,7 @@ import { ThemeProvider } from "@/components/providers/theme-provider";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://capstoneaidebugger.vercel.app"),
   title: {
     default: "PeriScope AI — Universal Embedded Intelligence & Root Cause Analysis Platform",
     template: "%s | PeriScope AI",
