@@ -38,19 +38,21 @@ export default function HardwarePage() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <Navbar />
-      <main id="main-content" className="mx-auto max-w-6xl px-4 pt-32 pb-24 sm:px-6">
-        <div className="max-w-3xl space-y-4">
-          <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--accent-lavender)]">
-            Universal Hardware Registry
-          </span>
-          <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">
-            Modular silicon adapters with transparent validation maturity.
-          </h1>
-          <p className="text-base leading-relaxed text-[var(--text-secondary)]">
-            PeriScope AI avoids hardcoded universal register maps. Every microcontroller family
-            uses its own Knowledge Adapter, documentation version, and explicit maturity badge so
-            architecture readiness is never confused with physical bench validation.
-          </p>
+      <main id="main-content" className="mx-auto max-w-[1440px] px-4 pt-32 pb-24 sm:px-6">
+        <div className="mx-auto max-w-6xl">
+          <div className="max-w-3xl space-y-4">
+            <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1 font-mono text-[11px] uppercase tracking-[0.18em] text-[var(--accent-lavender)]">
+              Universal Hardware Registry
+            </span>
+            <h1 className="font-display text-4xl font-semibold tracking-tight sm:text-5xl">
+              Modular silicon adapters with transparent validation maturity.
+            </h1>
+            <p className="text-base leading-relaxed text-[var(--text-secondary)]">
+              PeriScope AI avoids hardcoded universal register maps. Every microcontroller family
+              uses its own Knowledge Adapter, documentation version, and explicit maturity badge so
+              architecture readiness is never confused with physical bench validation.
+            </p>
+          </div>
         </div>
 
         {/* Interactive 3D Hardware Intelligence Lab & Pin-to-Pin Rule Engine */}
@@ -61,7 +63,7 @@ export default function HardwarePage() {
         </div>
 
         {/* Progressive Validation Strategy */}
-        <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mx-auto mt-14 grid max-w-6xl gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {PROGRESSIVE_ROADMAP.map((stage) => (
             <div key={stage.phase} className="surface-panel rounded-2xl p-5">
               <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--accent-rose)]">
@@ -77,7 +79,7 @@ export default function HardwarePage() {
           ))}
         </div>
 
-        <div className="mt-14">
+        <div className="mx-auto mt-14 max-w-6xl">
           <HardwareRegistryView />
         </div>
       </main>

@@ -165,6 +165,7 @@ export function HardwareLab3D() {
   const [pinQuery, setPinQuery] = useState<string>("");
   const [selectedPinId, setSelectedPinId] = useState<string | null>("esp32-io21");
   const [selectedComponentId, setSelectedComponentId] = useState<string | null>("esp32-module");
+  const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [activeLessonId, setActiveLessonId] = useState<string>(LEARNING_MODULES[7]!.id);
 
   // 3D viewport controls state
@@ -173,6 +174,7 @@ export function HardwareLab3D() {
   const [cameraSeq, setCameraSeq] = useState<number>(0);
   const [exploded, setExploded] = useState<boolean>(false);
   const [wireframe, setWireframe] = useState<boolean>(false);
+  const [isolateSelected, setIsolateSelected] = useState<boolean>(false);
   const [zoomCommand, setZoomCommand] = useState<{ seq: number; factor: number } | null>(null);
   const [focusTarget, setFocusTarget] = useState<{
     type: "pin" | "component";
@@ -224,6 +226,7 @@ export function HardwareLab3D() {
     setBoardId(nextBoardId);
     setSelectedPinId(nextBoard.pins[0]?.id ?? null);
     setSelectedComponentId(nextBoard.components[0]?.id ?? null);
+    setSelectedWireId(null);
     setPendingSourcePinId(null);
 
     if (nextBoardId === "esp32-devkitc-v4") {
@@ -602,7 +605,7 @@ export function HardwareLab3D() {
       </div>
 
       {/* 3-Column Hardware Lab Grid */}
-      <div className="grid gap-5 xl:grid-cols-[295px_minmax(0,1fr)_360px]">
+      <div className="grid gap-5 xl:grid-cols-[270px_minmax(0,1fr)_345px]">
         {/* LEFT PANEL: Board, Peripheral, Pin Explorer & 15 Learning Modules */}
         <aside className="flex flex-col gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-graphite)] p-4">
           <div className="space-y-2.5">
@@ -837,6 +840,7 @@ export function HardwareLab3D() {
             selectedPinId={selectedPinId}
             pendingSourcePinId={pendingSourcePinId}
             selectedComponentId={selectedComponentId}
+            selectedWireId={selectedWireId}
             firmwareConflictPinIds={analysis.firmwareConflictBoardPinIds}
             physicalConflictPinIds={analysis.physicalConflictBoardPinIds}
             matchedPinIds={analysis.matchedBoardPinIds}
@@ -845,12 +849,23 @@ export function HardwareLab3D() {
             interactionMode={interactionMode}
             exploded={exploded}
             wireframe={wireframe}
+            isolateSelected={isolateSelected}
             zoomCommand={zoomCommand}
             focusTarget={focusTarget}
-            onSelectPin={handleCanvasSelectPin}
+            onSelectPin={(id) => {
+              setSelectedWireId(null);
+              handleCanvasSelectPin(id);
+            }}
             onHoverPin={() => {}}
-            onSelectComponent={handleCanvasSelectComponent}
+            onSelectComponent={(id) => {
+              setSelectedWireId(null);
+              handleCanvasSelectComponent(id);
+            }}
             onSelectPeripheralPin={handleCanvasSelectPeripheralPin}
+            onSelectWire={(wireId) => {
+              setSelectedWireId(wireId);
+              setRightTab("connections");
+            }}
           />
 
           {/* Bottom Docked 3D Lab Toolbar */}
@@ -944,6 +959,17 @@ export function HardwareLab3D() {
                 }`}
               >
                 <Box className="h-3 w-3" /> Mesh
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsolateSelected((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-[10px] transition ${
+                  isolateSelected
+                    ? "border-[var(--accent-emerald)] bg-[var(--accent-emerald)]/20 text-[var(--accent-emerald)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                }`}
+              >
+                <Cpu className="h-3 w-3" /> Isolate
               </button>
             </div>
           </div>
@@ -1137,19 +1163,28 @@ export function HardwareLab3D() {
                 {/* Active Edges List */}
                 <div className="space-y-1.5">
                   <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                    Active Connections ({edges.length})
+                    Active Connections ({edges.length}) — click to inspect wire
                   </div>
                   {edges.map((edge) => {
                     const bPin = board.pins.find((p) => p.id === edge.boardPinId);
                     const pPin = EXTERNAL_PERIPHERALS.flatMap((p) => p.pins).find(
                       (p) => p.id === edge.peripheralPinId,
                     );
+                    const isSelWire = selectedWireId === edge.id;
                     return (
                       <div
                         key={edge.id}
-                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px]"
+                        className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 font-mono text-[11px] transition ${
+                          isSelWire
+                            ? "border-cyan-400/60 bg-cyan-950/30"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        }`}
                       >
-                        <div className="truncate">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedWireId(edge.id)}
+                          className="min-w-0 flex-1 truncate text-left"
+                        >
                           <span className="font-semibold text-[var(--text-primary)]">
                             {bPin?.gpioId ?? edge.boardPinId}
                           </span>{" "}
@@ -1157,14 +1192,15 @@ export function HardwareLab3D() {
                           <span className="text-[var(--accent-amber)]">
                             {pPin?.componentName}.{pPin?.pinLabel}
                           </span>
-                        </div>
+                        </button>
                         <button
                           type="button"
                           aria-label={`Remove ${edge.netName}`}
-                          onClick={() =>
-                            setEdges((prev) => prev.filter((item) => item.id !== edge.id))
-                          }
-                          className="text-[var(--text-muted)] hover:text-[var(--accent-rose)]"
+                          onClick={() => {
+                            if (selectedWireId === edge.id) setSelectedWireId(null);
+                            setEdges((prev) => prev.filter((item) => item.id !== edge.id));
+                          }}
+                          className="ml-2 text-[var(--text-muted)] hover:text-[var(--accent-rose)]"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1172,6 +1208,84 @@ export function HardwareLab3D() {
                     );
                   })}
                 </div>
+
+                {/* Selected Jumper Wire Inspector Card */}
+                {selectedWireId &&
+                  (() => {
+                    const wire = edges.find((e) => e.id === selectedWireId);
+                    if (!wire) return null;
+                    const bPin = board.pins.find((p) => p.id === wire.boardPinId);
+                    const pPin = EXTERNAL_PERIPHERALS.flatMap((p) => p.pins).find(
+                      (p) => p.id === wire.peripheralPinId,
+                    );
+                    const relatedCheck = analysis.checks.find((c) =>
+                      c.affectedPinIds.includes(wire.boardPinId),
+                    );
+                    return (
+                      <div className="space-y-1.5 rounded-xl border border-cyan-400/35 bg-cyan-950/20 p-3 text-[11px]">
+                        <div className="flex items-center justify-between font-mono text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                          <span>Selected 3D Jumper Wire</span>
+                          <span>{wire.signalCategory.toUpperCase()}</span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                          <div>
+                            <span className="text-[var(--text-muted)]">Source: </span>
+                            <span className="text-[var(--text-primary)]">
+                              {bPin?.gpioId ?? wire.boardPinId} ({bPin?.silkscreen})
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Target: </span>
+                            <span className="text-[var(--accent-amber)]">
+                              {pPin?.componentName}.{pPin?.pinLabel}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Net: </span>
+                            <span className="text-[var(--text-primary)]">{wire.netName}</span>
+                          </div>
+                          <div>
+                            <span className="text-[var(--text-muted)]">Source: </span>
+                            <span className="text-[var(--text-primary)]">
+                              {wire.evidenceSource}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="text-[10px] text-[var(--text-secondary)]">
+                          Validation:{" "}
+                          <strong className="text-[var(--text-primary)]">
+                            {relatedCheck ? relatedCheck.status : analysis.overallStatus}
+                          </strong>{" "}
+                          {relatedCheck ? `— ${relatedCheck.title}` : ""}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEdges((prev) =>
+                              prev.map((item) =>
+                                item.id === wire.id
+                                  ? {
+                                      ...item,
+                                      evidenceSource:
+                                        item.evidenceSource === "Uncertain"
+                                          ? "User Confirmed"
+                                          : "Uncertain",
+                                      confidence:
+                                        item.confidence === "ambiguous" ? "high" : "ambiguous",
+                                    }
+                                  : item,
+                              ),
+                            )
+                          }
+                          className="mt-1 rounded-md border border-white/15 bg-white/5 px-2 py-1 font-mono text-[10px] text-white/85 hover:bg-white/10"
+                        >
+                          {wire.confidence === "ambiguous"
+                            ? "Confirm Physical Wire"
+                            : "Mark Wire Uncertain"}
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                 {/* Deterministic Electrical Rule Check Results */}
                 <div className="space-y-2">

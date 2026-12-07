@@ -3,14 +3,19 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { animate } from "animejs";
 import type {
-  BoardComponentSpec,
-  BoardPinSpec,
   DevelopmentBoardProfile,
   ExternalPeripheralPreset,
   SignalCategory,
 } from "@/lib/hardware-lab/pin-metadata";
 import type { PinConnectionEdge } from "@/lib/hardware-lab/connection-engine";
+import {
+  buildDetailedBoardScene,
+  type BuiltComponentEntry,
+  type BuiltPinEntry,
+} from "@/components/hardware/cad-board-builder";
 import { Box, Eye, Layers, Sparkles } from "lucide-react";
 
 export type CameraPreset = "iso" | "front" | "back" | "top" | "reset";
@@ -29,6 +34,7 @@ export interface ThreeBoardCanvasProps {
   selectedPinId: string | null;
   pendingSourcePinId: string | null;
   selectedComponentId: string | null;
+  selectedWireId: string | null;
   firmwareConflictPinIds: string[];
   physicalConflictPinIds: string[];
   matchedPinIds: string[];
@@ -37,17 +43,19 @@ export interface ThreeBoardCanvasProps {
   interactionMode: LabInteractionMode;
   exploded: boolean;
   wireframe: boolean;
+  isolateSelected: boolean;
   zoomCommand: { seq: number; factor: number } | null;
   focusTarget: { type: "pin" | "component"; id: string; seq: number } | null;
   onSelectPin: (pinId: string) => void;
   onHoverPin: (pinId: string | null) => void;
   onSelectComponent: (componentId: string) => void;
   onSelectPeripheralPin: (peripheralPinId: string) => void;
+  onSelectWire: (edgeId: string) => void;
 }
 
 const SIGNAL_WIRE_COLORS: Record<SignalCategory, number> = {
   power: 0xef4444, // Red
-  ground: 0x475569, // Slate dark
+  ground: 0x3b4252, // Slate charcoal
   i2c: 0xf59e0b, // Gold / Amber
   spi: 0x38bdf8, // Cyan
   uart: 0xa78bfa, // Violet
@@ -57,32 +65,11 @@ const SIGNAL_WIRE_COLORS: Record<SignalCategory, number> = {
   unknown: 0x94a3b8, // Muted grey
 };
 
-function getHeaderPinWorldPosition(
-  board: DevelopmentBoardProfile,
-  pin: BoardPinSpec,
-): THREE.Vector3 {
-  const [boardW, , boardL] = board.boardDimensionsMm;
-  const maxIndex = Math.max(
-    1,
-    ...board.pins
-      .filter((p) => p.headerSide === pin.headerSide)
-      .map((p) => p.headerIndex),
-  );
-  const sideX = pin.headerSide === "left" ? -boardW * 0.43 : boardW * 0.43;
-  const usableLen = boardL * 0.84;
-  const t = maxIndex <= 1 ? 0.5 : (pin.headerIndex - 1) / (maxIndex - 1);
-  const z = -usableLen / 2 + t * usableLen;
-  return new THREE.Vector3(sideX, 0.24, z);
-}
-
-function getPeripheralPinWorldPosition(
-  index: number,
-  total: number,
-): THREE.Vector3 {
-  const baseX = 3.25;
-  const spacing = 0.42;
+function getPeripheralPinWorldPosition(index: number, total: number): THREE.Vector3 {
+  const baseX = 3.22;
+  const spacing = 0.44;
   const startZ = -((total - 1) * spacing) / 2;
-  return new THREE.Vector3(baseX, 0.24, startZ + index * spacing);
+  return new THREE.Vector3(baseX, 0.25, startZ + index * spacing);
 }
 
 function subscribeNoop() {
@@ -109,6 +96,7 @@ export function ThreeBoardCanvas({
   selectedPinId,
   pendingSourcePinId,
   selectedComponentId,
+  selectedWireId,
   firmwareConflictPinIds,
   physicalConflictPinIds,
   matchedPinIds,
@@ -117,14 +105,17 @@ export function ThreeBoardCanvas({
   interactionMode,
   exploded,
   wireframe,
+  isolateSelected,
   zoomCommand,
   focusTarget,
   onSelectPin,
   onHoverPin,
   onSelectComponent,
   onSelectPeripheralPin,
+  onSelectWire,
 }: ThreeBoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const hudCardRef = useRef<HTMLDivElement | null>(null);
   const [viewFallback, setViewFallback] = useState<"auto" | "svg" | "3d">("auto");
   const [contextLost, setContextLost] = useState<boolean>(false);
   const webglAvailable = useSyncExternalStore(
@@ -134,12 +125,15 @@ export function ThreeBoardCanvas({
   );
   const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
 
-  // Refs synced inside render without rebuilding entire Three.js scene
+  const webglSupported = webglAvailable && !contextLost;
+  const showSvgMode = viewFallback === "svg" || (viewFallback === "auto" && !webglSupported);
+
   const callbacksRef = useRef({
     onSelectPin,
     onHoverPin,
     onSelectComponent,
     onSelectPeripheralPin,
+    onSelectWire,
   });
   useEffect(() => {
     callbacksRef.current = {
@@ -147,18 +141,21 @@ export function ThreeBoardCanvas({
       onHoverPin,
       onSelectComponent,
       onSelectPeripheralPin,
+      onSelectWire,
     };
-  }, [onSelectPin, onHoverPin, onSelectComponent, onSelectPeripheralPin]);
+  }, [onSelectPin, onHoverPin, onSelectComponent, onSelectPeripheralPin, onSelectWire]);
 
   const highlightStateRef = useRef({
     selectedPinId,
     pendingSourcePinId,
     selectedComponentId,
+    selectedWireId,
     firmwareConflictPinIds,
     physicalConflictPinIds,
     matchedPinIds,
     exploded,
     wireframe,
+    isolateSelected,
     hoveredPinId,
     interactionMode,
   });
@@ -167,11 +164,13 @@ export function ThreeBoardCanvas({
       selectedPinId,
       pendingSourcePinId,
       selectedComponentId,
+      selectedWireId,
       firmwareConflictPinIds,
       physicalConflictPinIds,
       matchedPinIds,
       exploded,
       wireframe,
+      isolateSelected,
       hoveredPinId,
       interactionMode,
     };
@@ -179,31 +178,24 @@ export function ThreeBoardCanvas({
     selectedPinId,
     pendingSourcePinId,
     selectedComponentId,
+    selectedWireId,
     firmwareConflictPinIds,
     physicalConflictPinIds,
     matchedPinIds,
     exploded,
     wireframe,
+    isolateSelected,
     hoveredPinId,
     interactionMode,
   ]);
 
-  // References for imperative updates (camera, wires, focus) without tearing down scene
   const sceneHandlesRef = useRef<{
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     wireGroup: THREE.Group;
-    componentEntries: Array<{
-      spec: BoardComponentSpec;
-      mesh: THREE.Object3D;
-      materials: THREE.MeshStandardMaterial[];
-    }>;
-    pinEntries: Array<{
-      pin: BoardPinSpec;
-      mesh: THREE.Mesh;
-      material: THREE.MeshStandardMaterial;
-      basePos: THREE.Vector3;
-    }>;
+    wireEntries: Array<{ edgeId: string; mesh: THREE.Object3D; mat: THREE.MeshStandardMaterial }>;
+    componentEntries: BuiltComponentEntry[];
+    pinEntries: BuiltPinEntry[];
     peripheralGroup: THREE.Group;
     peripheralPinEntries: Array<{
       pinId: string;
@@ -215,10 +207,28 @@ export function ThreeBoardCanvas({
     reducedMotion: boolean;
   } | null>(null);
 
-  const webglSupported = webglAvailable && !contextLost;
-  const showSvgMode = viewFallback === "svg" || (viewFallback === "auto" && !webglSupported);
+  // Subtle Anime.js feedback animation on floating hovered pin callout
+  useEffect(() => {
+    const el = hudCardRef.current;
+    if (!el || !hoveredPinId) return;
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const anim = animate(el, {
+      opacity: [0.5, 1],
+      translateY: [-4, 0],
+      duration: 180,
+      ease: "outQuad",
+    });
+    return () => {
+      anim.pause();
+    };
+  }, [hoveredPinId]);
 
-  // Main Three.js scene lifecycle — runs per board change
+  // Main Three.js studio scene lifecycle
   useEffect(() => {
     if (showSvgMode || !webglSupported) return;
 
@@ -230,14 +240,14 @@ export function ThreeBoardCanvas({
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     const width = Math.max(container.clientWidth, 320);
-    const height = Math.max(container.clientHeight, 380);
+    const height = Math.max(container.clientHeight, 440);
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x0b0d12);
-    scene.fog = new THREE.FogExp2(0x0b0d12, 0.032);
+    scene.fog = new THREE.FogExp2(0x0b0d12, 0.025);
 
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(4.8, 5.2, 6.2);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
+    camera.position.set(4.5, 4.9, 5.8);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -253,189 +263,78 @@ export function ThreeBoardCanvas({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.18;
 
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
+    // PMREM studio environment lighting for realistic metallic solder/RF-can/gold reflections
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !reducedMotion;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 2.4;
-    controls.maxDistance = 16;
+    controls.minDistance = 2.0;
+    controls.maxDistance = 15.0;
     controls.maxPolarAngle = Math.PI * 0.92;
-    controls.target.set(0.6, 0.15, 0);
+    controls.target.set(0.65, 0.15, 0);
 
-    // Subtle workbench grid
-    const grid = new THREE.GridHelper(16, 32, 0x2a2f3d, 0x171a22);
-    grid.position.y = -0.35;
+    // Matte anti-static ESD workbench surface + subtle bench grid
+    const matPlaneGeom = new THREE.PlaneGeometry(18, 18);
+    matPlaneGeom.rotateX(-Math.PI / 2);
+    const matPlaneMat = new THREE.MeshStandardMaterial({
+      color: 0x0e1118,
+      metalness: 0.05,
+      roughness: 0.88,
+    });
+    const workbenchMat = new THREE.Mesh(matPlaneGeom, matPlaneMat);
+    workbenchMat.position.y = -0.34;
+    workbenchMat.receiveShadow = true;
+    scene.add(workbenchMat);
+
+    const grid = new THREE.GridHelper(16, 32, 0x262c3a, 0x161922);
+    grid.position.y = -0.33;
     scene.add(grid);
 
-    // Three-point engineering studio lighting
-    const ambient = new THREE.AmbientLight(0xdce3f5, 0.75);
+    // Calibrated 3-point electronics lab photography lighting
+    const ambient = new THREE.AmbientLight(0xe2e8f5, 0.45);
     scene.add(ambient);
 
-    const keyLight = new THREE.DirectionalLight(0xfff4e8, 2.2);
-    keyLight.position.set(5, 9, 6);
+    const keyLight = new THREE.DirectionalLight(0xfff5ea, 1.9);
+    keyLight.position.set(5.5, 9.5, 5.5);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x9fb8ff, 0.9);
-    fillLight.position.set(-6, 4, -4);
+    const fillLight = new THREE.DirectionalLight(0xaec6ff, 0.75);
+    fillLight.position.set(-6, 4.5, -3.5);
     scene.add(fillLight);
 
-    const rimLight = new THREE.PointLight(0xb8ace3, 1.1, 18);
-    rimLight.position.set(0, 4.5, -5);
+    const rimLight = new THREE.DirectionalLight(0xd8c8ff, 0.65);
+    rimLight.position.set(0.5, 4.0, -6.5);
     scene.add(rimLight);
 
-    const disposables: Array<{ dispose: () => void }> = [];
-    const interactiveMeshes: THREE.Object3D[] = [];
-    const componentEntries: NonNullable<typeof sceneHandlesRef.current>["componentEntries"] = [];
-    const pinEntries: NonNullable<typeof sceneHandlesRef.current>["pinEntries"] = [];
+    const disposables: Array<{ dispose: () => void }> = [
+      envTarget,
+      matPlaneGeom,
+      matPlaneMat,
+    ];
 
-    // Build all modeled board components
     const boardGroup = new THREE.Group();
     scene.add(boardGroup);
 
-    for (const comp of board.components) {
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(comp.colorHex),
-        metalness: comp.metalness,
-        roughness: comp.roughness,
-      });
-      disposables.push(mat);
+    const { componentEntries, pinEntries } = buildDetailedBoardScene(
+      board,
+      boardGroup,
+      disposables,
+    );
 
-      const geom = new THREE.BoxGeometry(comp.size[0], comp.size[1], comp.size[2]);
-      disposables.push(geom);
-
-      const mesh = new THREE.Mesh(geom, mat);
-      mesh.position.set(comp.position[0], comp.position[1], comp.position[2]);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.userData = { kind: "component", id: comp.id };
-
-      // Detail flourishes for RF shield, PCB, USB, and meander antenna
-      if (comp.id === "pcb" || comp.id === "stm-pcb" || comp.id === "pico-pcb" || comp.id === "uno-pcb") {
-        // Gold mounting rings at PCB corners
-        const holeGeom = new THREE.CylinderGeometry(0.11, 0.11, comp.size[1] + 0.02, 16);
-        const holeMat = new THREE.MeshStandardMaterial({
-          color: 0xd4af37,
-          metalness: 0.9,
-          roughness: 0.25,
-        });
-        disposables.push(holeGeom, holeMat);
-        const cx = comp.size[0] * 0.42;
-        const cz = comp.size[2] * 0.45;
-        const corners: Array<[number, number]> = [
-          [-cx, -cz],
-          [cx, -cz],
-          [-cx, cz],
-          [cx, cz],
-        ];
-        for (const [hx, hz] of corners) {
-          const ring = new THREE.Mesh(holeGeom, holeMat);
-          ring.position.set(hx, 0, hz);
-          mesh.add(ring);
-        }
-      }
-
-      if (comp.id === "antenna") {
-        // Fine copper meander strips on top of antenna keep-out zone
-        const traceMat = new THREE.MeshStandardMaterial({
-          color: 0xd89f4e,
-          metalness: 0.92,
-          roughness: 0.2,
-        });
-        disposables.push(traceMat);
-        for (let i = -3; i <= 3; i += 2) {
-          const barGeom = new THREE.BoxGeometry(0.1, 0.02, 0.42);
-          disposables.push(barGeom);
-          const bar = new THREE.Mesh(barGeom, traceMat);
-          bar.position.set(i * 0.15, 0.015, 0);
-          mesh.add(bar);
-        }
-      }
-
-      if (comp.id === "usb-port") {
-        // Inner dark connector tongue
-        const tongueGeom = new THREE.BoxGeometry(0.46, 0.1, 0.35);
-        const tongueMat = new THREE.MeshStandardMaterial({
-          color: 0x16181f,
-          roughness: 0.7,
-        });
-        disposables.push(tongueGeom, tongueMat);
-        const tongue = new THREE.Mesh(tongueGeom, tongueMat);
-        tongue.position.set(0, 0, 0.15);
-        mesh.add(tongue);
-      }
-
-      boardGroup.add(mesh);
-      interactiveMeshes.push(mesh);
-      componentEntries.push({ spec: comp, mesh, materials: [mat] });
-    }
-
-    // Dual-row black pin header plastic strips + gold metal header pins
-    const [boardW, , boardL] = board.boardDimensionsMm;
-    const stripGeom = new THREE.BoxGeometry(0.24, 0.16, boardL * 0.88);
-    const stripMat = new THREE.MeshStandardMaterial({
-      color: 0x101218,
-      metalness: 0.1,
-      roughness: 0.82,
-    });
-    disposables.push(stripGeom, stripMat);
-    for (const sx of [-boardW * 0.43, boardW * 0.43]) {
-      const strip = new THREE.Mesh(stripGeom, stripMat);
-      strip.position.set(sx, 0.12, 0);
-      strip.castShadow = true;
-      strip.receiveShadow = true;
-      boardGroup.add(strip);
-    }
-
-    // Create interactive 3D pin geometry for every BoardPinSpec
-    const pinShaftGeom = new THREE.CylinderGeometry(0.042, 0.042, 0.32, 10);
-    const pinCapGeom = new THREE.SphereGeometry(0.068, 12, 12);
-    disposables.push(pinShaftGeom, pinCapGeom);
-
-    for (const pin of board.pins) {
-      const worldPos = getHeaderPinWorldPosition(board, pin);
-      const baseColor =
-        pin.pinType === "power"
-          ? 0xef4444
-          : pin.pinType === "ground"
-            ? 0x64748b
-            : pin.pinType === "flash_reserved"
-              ? 0xd97706
-              : pin.directionCapability === "input_only"
-                ? 0x60a5fa
-                : 0xd4af37;
-
-      const mat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        metalness: 0.78,
-        roughness: 0.25,
-      });
-      disposables.push(mat);
-
-      const pinMesh = new THREE.Mesh(pinCapGeom, mat);
-      pinMesh.position.copy(worldPos);
-      pinMesh.userData = { kind: "pin", id: pin.id, baseColor };
-
-      const shaft = new THREE.Mesh(pinShaftGeom, mat);
-      shaft.position.set(0, -0.1, 0);
-      pinMesh.add(shaft);
-
-      boardGroup.add(pinMesh);
-      interactiveMeshes.push(pinMesh);
-      pinEntries.push({
-        pin,
-        mesh: pinMesh,
-        material: mat,
-        basePos: worldPos.clone(),
-      });
-    }
-
-    // Peripheral group + 3D wire group updated dynamically
     const peripheralGroup = new THREE.Group();
     scene.add(peripheralGroup);
     const wireGroup = new THREE.Group();
@@ -445,6 +344,7 @@ export function ThreeBoardCanvas({
       camera,
       controls,
       wireGroup,
+      wireEntries: [],
       componentEntries,
       pinEntries,
       peripheralGroup,
@@ -453,7 +353,6 @@ export function ThreeBoardCanvas({
       reducedMotion,
     };
 
-    // Raycasting for hover + click
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let pointerDownPos = { x: 0, y: 0 };
@@ -464,9 +363,11 @@ export function ThreeBoardCanvas({
       pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
-      const targets = [
+      const handles = sceneHandlesRef.current;
+      const targets: THREE.Object3D[] = [
         ...pinEntries.map((p) => p.mesh),
-        ...(sceneHandlesRef.current?.peripheralPinEntries.map((p) => p.mesh) ?? []),
+        ...(handles?.peripheralPinEntries.map((p) => p.mesh) ?? []),
+        ...(handles?.wireEntries.map((w) => w.mesh) ?? []),
         ...componentEntries.map((c) => c.mesh),
       ];
       const hits = raycaster.intersectObjects(targets, true);
@@ -491,8 +392,8 @@ export function ThreeBoardCanvas({
         renderer.domElement.style.cursor = "pointer";
         setHoveredPinId(pinId);
         callbacksRef.current.onHoverPin(pinId);
-      } else if (hit?.userData?.kind === "peripheral-pin") {
-        renderer.domElement.style.cursor = "crosshair";
+      } else if (hit?.userData?.kind === "peripheral-pin" || hit?.userData?.kind === "wire") {
+        renderer.domElement.style.cursor = "pointer";
         setHoveredPinId(null);
         callbacksRef.current.onHoverPin(null);
       } else {
@@ -505,13 +406,15 @@ export function ThreeBoardCanvas({
 
     const onPointerUp = (ev: PointerEvent) => {
       const moved = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-      if (moved > 6) return; // Ignore camera orbit drags
+      if (moved > 6) return;
       const hit = getHitObject(ev);
       if (!hit) return;
       if (hit.userData.kind === "pin") {
         callbacksRef.current.onSelectPin(String(hit.userData.id));
       } else if (hit.userData.kind === "peripheral-pin") {
         callbacksRef.current.onSelectPeripheralPin(String(hit.userData.id));
+      } else if (hit.userData.kind === "wire") {
+        callbacksRef.current.onSelectWire(String(hit.userData.id));
       } else if (hit.userData.kind === "component") {
         callbacksRef.current.onSelectComponent(String(hit.userData.id));
       }
@@ -540,19 +443,15 @@ export function ThreeBoardCanvas({
     let rafId = 0;
     const clock = new THREE.Clock();
 
-    const animateScene = () => {
-      rafId = window.requestAnimationFrame(animateScene);
+    const renderFrame = () => {
+      rafId = window.requestAnimationFrame(renderFrame);
       const elapsed = clock.getElapsedTime();
       const state = highlightStateRef.current;
 
-      // Update interaction mode (Orbit vs Pan)
-      if (state.interactionMode === "pan") {
-        controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
-      } else {
-        controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
-      }
+      controls.mouseButtons.LEFT =
+        state.interactionMode === "pan" ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE;
 
-      // Smooth camera preset/focus interpolation
+      // Camera target transitions
       const goal = sceneHandlesRef.current?.cameraGoal;
       if (goal) {
         if (reducedMotion) {
@@ -571,7 +470,7 @@ export function ThreeBoardCanvas({
         }
       }
 
-      // Smooth exploded assembly + wireframe + selection highlight
+      // Component exploded positioning, wireframe, isolation opacity, and selection highlight
       for (const entry of componentEntries) {
         const targetPos = new THREE.Vector3(
           entry.spec.position[0] + (state.exploded ? entry.spec.explodeOffset[0] : 0),
@@ -585,15 +484,27 @@ export function ThreeBoardCanvas({
         }
 
         const isSel = state.selectedComponentId === entry.spec.id;
+        const dimForIsolation =
+          state.isolateSelected && state.selectedComponentId !== null && !isSel;
+
         for (const m of entry.materials) {
-          m.wireframe = state.wireframe;
-          m.emissive.setHex(isSel ? 0x6b5b95 : 0x000000);
-          m.emissiveIntensity = isSel ? 0.55 : 0;
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.wireframe = state.wireframe;
+            m.emissive.setHex(isSel ? 0x6b5b95 : 0x000000);
+            m.emissiveIntensity = isSel ? 0.38 : 0;
+            if (dimForIsolation) {
+              m.transparent = true;
+              m.opacity = 0.22;
+            } else if (!entry.spec.isConceptual && entry.spec.id !== "led-pwr" && entry.spec.id !== "led-status") {
+              m.transparent = false;
+              m.opacity = 1;
+            }
+          }
         }
       }
 
-      // Pin visual highlight encoding (Physical vs Firmware Conflict vs Selected vs Hovered)
-      const pulse = reducedMotion ? 0.7 : 0.45 + 0.45 * Math.sin(elapsed * 4.5);
+      // Metallic Pin Highlights
+      const pulse = reducedMotion ? 0.6 : 0.4 + 0.45 * Math.sin(elapsed * 4.2);
       for (const entry of pinEntries) {
         const id = entry.pin.id;
         const isSelected = state.selectedPinId === id;
@@ -605,24 +516,24 @@ export function ThreeBoardCanvas({
 
         if (isSelected || isPending) {
           entry.material.emissive.setHex(isPending ? 0x38bdf8 : 0xe4b87e);
-          entry.material.emissiveIntensity = 0.85;
-          entry.mesh.scale.setScalar(1.38);
+          entry.material.emissiveIntensity = 0.75;
+          entry.mesh.scale.setScalar(1.3);
         } else if (isFwConflict) {
           entry.material.emissive.setHex(0xfb7185);
-          entry.material.emissiveIntensity = 0.4 + 0.5 * pulse;
-          entry.mesh.scale.setScalar(1.26);
+          entry.material.emissiveIntensity = 0.35 + 0.45 * pulse;
+          entry.mesh.scale.setScalar(1.22);
         } else if (isPhysConflict) {
           entry.material.emissive.setHex(0xf59e0b);
-          entry.material.emissiveIntensity = 0.55;
-          entry.mesh.scale.setScalar(1.22);
+          entry.material.emissiveIntensity = 0.5;
+          entry.mesh.scale.setScalar(1.18);
         } else if (isMatched) {
           entry.material.emissive.setHex(0x34d399);
-          entry.material.emissiveIntensity = 0.55;
-          entry.mesh.scale.setScalar(1.18);
+          entry.material.emissiveIntensity = 0.5;
+          entry.mesh.scale.setScalar(1.14);
         } else if (isHovered) {
           entry.material.emissive.setHex(0xc4b5fd);
-          entry.material.emissiveIntensity = 0.65;
-          entry.mesh.scale.setScalar(1.25);
+          entry.material.emissiveIntensity = 0.55;
+          entry.mesh.scale.setScalar(1.2);
         } else {
           entry.material.emissive.setHex(0x000000);
           entry.material.emissiveIntensity = 0;
@@ -630,11 +541,20 @@ export function ThreeBoardCanvas({
         }
       }
 
+      // Selected wire subtle highlight
+      for (const w of sceneHandlesRef.current?.wireEntries ?? []) {
+        const isWireSel = state.selectedWireId === w.edgeId;
+        if (isWireSel) {
+          w.mat.emissive.setHex(0x38bdf8);
+          w.mat.emissiveIntensity = 0.45;
+        }
+      }
+
       controls.update();
       renderer.render(scene, camera);
     };
 
-    animateScene();
+    renderFrame();
 
     return () => {
       window.cancelAnimationFrame(rafId);
@@ -648,11 +568,12 @@ export function ThreeBoardCanvas({
         item.dispose();
       }
       renderer.dispose();
+      container.innerHTML = "";
       sceneHandlesRef.current = null;
     };
   }, [board, showSvgMode, webglSupported]);
 
-  // Dynamic update: External peripheral module + 3D connection wires
+  // Dynamic Peripheral Breakout PCB + Realistic DuPont Jumper Wires
   useEffect(() => {
     const handles = sceneHandlesRef.current;
     if (!handles || showSvgMode) return;
@@ -663,120 +584,198 @@ export function ThreeBoardCanvas({
       while (group.children.length > 0) {
         const child = group.children[0]!;
         group.remove(child);
-        if (child instanceof THREE.Mesh) {
-          child.geometry.dispose();
-          if (Array.isArray(child.material)) {
-            child.material.forEach((m) => m.dispose());
-          } else {
-            child.material.dispose();
+        child.traverse((node) => {
+          if (node instanceof THREE.Mesh) {
+            node.geometry.dispose();
+            if (Array.isArray(node.material)) {
+              node.material.forEach((m) => m.dispose());
+            } else {
+              node.material.dispose();
+            }
           }
-        }
+        });
       }
     };
 
     clearGroup(peripheralGroup);
     clearGroup(wireGroup);
 
-    // Draw external sensor/module carrier board on the right workbench
-    const periphLen = Math.max(1.8, activePeripheral.pins.length * 0.52);
+    // Realistic breakout module carrier board on workbench
+    const periphLen = Math.max(1.9, activePeripheral.pins.length * 0.5);
     const modPcb = new THREE.Mesh(
-      new THREE.BoxGeometry(1.35, 0.14, periphLen),
-      new THREE.MeshStandardMaterial({ color: 0x161b26, metalness: 0.25, roughness: 0.65 }),
+      new THREE.BoxGeometry(1.32, 0.14, periphLen),
+      new THREE.MeshStandardMaterial({ color: 0x161b26, metalness: 0.2, roughness: 0.68 }),
     );
     modPcb.position.set(3.75, 0.02, 0);
     modPcb.castShadow = true;
+    modPcb.receiveShadow = true;
     peripheralGroup.add(modPcb);
 
-    // Subtle metallic sensor package on breakout PCB
+    // Metallic sensor LGA housing + decoupling passives on peripheral breakout
     const sensorPkg = new THREE.Mesh(
-      new THREE.BoxGeometry(0.45, 0.12, 0.45),
-      new THREE.MeshStandardMaterial({ color: 0xc2c8d6, metalness: 0.85, roughness: 0.25 }),
+      new THREE.BoxGeometry(0.42, 0.11, 0.42),
+      new THREE.MeshStandardMaterial({ color: 0xc2c8d6, metalness: 0.9, roughness: 0.24 }),
     );
-    sensorPkg.position.set(3.85, 0.15, 0);
+    sensorPkg.position.set(3.92, 0.145, 0);
+    sensorPkg.castShadow = true;
     peripheralGroup.add(sensorPkg);
 
     const newPeripheralPins: NonNullable<typeof sceneHandlesRef.current>["peripheralPinEntries"] = [];
+    const pinGeom = new THREE.BoxGeometry(0.068, 0.28, 0.068);
+    const hitGeom = new THREE.CylinderGeometry(0.115, 0.115, 0.36, 10);
+    const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+
     activePeripheral.pins.forEach((ppin, idx) => {
       const worldPos = getPeripheralPinWorldPosition(idx, activePeripheral.pins.length);
-      const color = SIGNAL_WIRE_COLORS[ppin.signalCategory] ?? 0xd4af37;
+      const color = SIGNAL_WIRE_COLORS[ppin.signalCategory] ?? 0xd9b24c;
       const mat = new THREE.MeshStandardMaterial({
         color,
-        metalness: 0.72,
-        roughness: 0.25,
+        metalness: 0.82,
+        roughness: 0.24,
       });
-      const pinMesh = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 12), mat);
+      const pinMesh = new THREE.Mesh(pinGeom.clone(), mat);
       pinMesh.position.copy(worldPos);
+      pinMesh.castShadow = true;
       pinMesh.userData = { kind: "peripheral-pin", id: ppin.id };
+
+      const hit = new THREE.Mesh(hitGeom.clone(), hitMat.clone());
+      hit.userData = { kind: "peripheral-pin", id: ppin.id };
+      pinMesh.add(hit);
+
       peripheralGroup.add(pinMesh);
       newPeripheralPins.push({ pinId: ppin.id, mesh: pinMesh, material: mat, worldPos });
     });
+    pinGeom.dispose();
+    hitGeom.dispose();
+    hitMat.dispose();
     handles.peripheralPinEntries = newPeripheralPins;
 
-    // Build smooth arched 3D wires for every edge
+    // Realistic DuPont-booted Insulated Jumper Wires
+    const nextWireEntries: NonNullable<typeof sceneHandlesRef.current>["wireEntries"] = [];
+    const dupontMat = new THREE.MeshStandardMaterial({
+      color: 0x111319,
+      metalness: 0.1,
+      roughness: 0.72,
+    });
+
     for (const edge of edges) {
       const boardEntry = pinEntries.find((p) => p.pin.id === edge.boardPinId);
       const periphEntry = newPeripheralPins.find((p) => p.pinId === edge.peripheralPinId);
       if (!boardEntry || !periphEntry) continue;
 
-      const start = boardEntry.basePos.clone().add(new THREE.Vector3(0, 0.04, 0));
-      const end = periphEntry.worldPos.clone().add(new THREE.Vector3(0, 0.04, 0));
-      const midX = (start.x + end.x) * 0.5;
-      const midZ = (start.z + end.z) * 0.5;
-      const archHeight = Math.max(start.y, end.y) + 0.85 + Math.abs(start.z - end.z) * 0.16;
+      const pinTop = boardEntry.basePos.clone().add(new THREE.Vector3(0, 0.18, 0));
+      const periphTop = periphEntry.worldPos.clone().add(new THREE.Vector3(0, 0.14, 0));
+      const bootHeight = 0.22;
+
+      const cableStart = pinTop.clone().add(new THREE.Vector3(0, bootHeight * 0.65, 0));
+      const cableEnd = periphTop.clone().add(new THREE.Vector3(0, bootHeight * 0.65, 0));
+
+      const midX = (cableStart.x + cableEnd.x) * 0.5;
+      const midZ = (cableStart.z + cableEnd.z) * 0.5;
+      const archY =
+        Math.max(cableStart.y, cableEnd.y) + 0.75 + Math.abs(cableStart.z - cableEnd.z) * 0.15;
 
       const curve = new THREE.CatmullRomCurve3([
-        start,
-        new THREE.Vector3(start.x + (start.x < 0 ? -0.35 : 0.35), archHeight * 0.65, start.z),
-        new THREE.Vector3(midX, archHeight, midZ),
-        new THREE.Vector3(end.x - 0.3, archHeight * 0.65, end.z),
-        end,
+        cableStart,
+        new THREE.Vector3(
+          cableStart.x + (cableStart.x < 0 ? -0.25 : 0.25),
+          archY * 0.78,
+          cableStart.z,
+        ),
+        new THREE.Vector3(midX, archY, midZ),
+        new THREE.Vector3(cableEnd.x - 0.22, archY * 0.78, cableEnd.z),
+        cableEnd,
       ]);
 
       const isConflict =
         firmwareConflictPinIds.includes(edge.boardPinId) ||
         physicalConflictPinIds.includes(edge.boardPinId);
+      const isUncertain =
+        edge.confidence === "ambiguous" || edge.evidenceSource === "Uncertain";
 
       const wireColor = isConflict
         ? 0xfb7185
         : (SIGNAL_WIRE_COLORS[edge.signalCategory] ?? 0x94a3b8);
 
-      const tubeGeom = new THREE.TubeGeometry(curve, 28, 0.028, 8, false);
-      const tubeMat = new THREE.MeshStandardMaterial({
+      const cableMat = new THREE.MeshStandardMaterial({
         color: wireColor,
-        roughness: 0.38,
-        metalness: 0.15,
+        roughness: 0.42,
+        metalness: 0.08,
         emissive: isConflict ? new THREE.Color(0xe11d48) : new THREE.Color(0x000000),
-        emissiveIntensity: isConflict ? 0.35 : 0,
+        emissiveIntensity: isConflict ? 0.28 : 0,
+        transparent: isUncertain,
+        opacity: isUncertain ? 0.68 : 1,
       });
-      const wireMesh = new THREE.Mesh(tubeGeom, tubeMat);
+
+      const wireContainer = new THREE.Group();
+      wireContainer.userData = { kind: "wire", id: edge.id };
+
+      // Insulated PVC wire tube
+      const tubeGeom = new THREE.TubeGeometry(curve, 32, 0.032, 10, false);
+      const wireMesh = new THREE.Mesh(tubeGeom, cableMat);
       wireMesh.castShadow = true;
-      wireGroup.add(wireMesh);
+      wireMesh.userData = { kind: "wire", id: edge.id };
+      wireContainer.add(wireMesh);
+
+      // DuPont black connector boots gripping both pins
+      const bootGeom = new THREE.BoxGeometry(0.11, bootHeight, 0.11);
+      const startBoot = new THREE.Mesh(bootGeom, dupontMat.clone());
+      startBoot.position.copy(pinTop);
+      startBoot.castShadow = true;
+      const endBoot = new THREE.Mesh(bootGeom.clone(), dupontMat.clone());
+      endBoot.position.copy(periphTop);
+      endBoot.castShadow = true;
+      wireContainer.add(startBoot, endBoot);
+
+      // Subtle dashed ring beads on unverified connections so uncertain edges are unmistakable
+      if (isUncertain) {
+        const ringGeom = new THREE.TorusGeometry(0.048, 0.01, 6, 12);
+        const beadMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+        for (const t of [0.25, 0.5, 0.75]) {
+          const bead = new THREE.Mesh(ringGeom.clone(), beadMat.clone());
+          bead.position.copy(curve.getPoint(t));
+          wireContainer.add(bead);
+        }
+        ringGeom.dispose();
+        beadMat.dispose();
+      }
+
+      wireGroup.add(wireContainer);
+      nextWireEntries.push({ edgeId: edge.id, mesh: wireContainer, mat: cableMat });
     }
-  }, [activePeripheral, edges, firmwareConflictPinIds, physicalConflictPinIds, showSvgMode]);
+    dupontMat.dispose();
+    handles.wireEntries = nextWireEntries;
+  }, [
+    activePeripheral,
+    edges,
+    firmwareConflictPinIds,
+    physicalConflictPinIds,
+    showSvgMode,
+  ]);
 
   // Camera presets
   useEffect(() => {
     const handles = sceneHandlesRef.current;
     if (!handles || showSvgMode) return;
 
-    const target = new THREE.Vector3(0.75, 0.15, 0);
+    const target = new THREE.Vector3(0.7, 0.15, 0);
     if (cameraPreset === "top") {
-      handles.cameraGoal = { pos: new THREE.Vector3(0.75, 8.6, 0.01), target };
+      handles.cameraGoal = { pos: new THREE.Vector3(0.7, 8.2, 0.01), target };
     } else if (cameraPreset === "front") {
-      handles.cameraGoal = { pos: new THREE.Vector3(0.75, 2.8, 7.6), target };
+      handles.cameraGoal = { pos: new THREE.Vector3(0.7, 2.7, 7.2), target };
     } else if (cameraPreset === "back") {
-      handles.cameraGoal = { pos: new THREE.Vector3(0.75, 2.8, -7.6), target };
+      handles.cameraGoal = { pos: new THREE.Vector3(0.7, 2.7, -7.2), target };
     } else {
-      handles.cameraGoal = { pos: new THREE.Vector3(4.8, 5.2, 6.2), target };
+      handles.cameraGoal = { pos: new THREE.Vector3(4.5, 4.9, 5.8), target };
     }
   }, [cameraPreset, cameraSeq, showSvgMode]);
 
-  // Zoom commands from bottom toolbar
+  // Toolbar Zoom +/-
   useEffect(() => {
     const handles = sceneHandlesRef.current;
     if (!handles || !zoomCommand || showSvgMode) return;
     const offset = handles.camera.position.clone().sub(handles.controls.target);
-    const nextDist = THREE.MathUtils.clamp(offset.length() * zoomCommand.factor, 2.5, 15.5);
+    const nextDist = THREE.MathUtils.clamp(offset.length() * zoomCommand.factor, 2.0, 14.5);
     offset.setLength(nextDist);
     handles.cameraGoal = {
       pos: handles.controls.target.clone().add(offset),
@@ -784,7 +783,7 @@ export function ThreeBoardCanvas({
     };
   }, [zoomCommand, showSvgMode]);
 
-  // Focus camera onto pin or component (used by Learning Modules & Correlation panel)
+  // Focus camera onto selected pin or component
   useEffect(() => {
     const handles = sceneHandlesRef.current;
     if (!handles || !focusTarget || showSvgMode) return;
@@ -795,7 +794,7 @@ export function ThreeBoardCanvas({
         const target = pEntry.basePos.clone();
         const dir = pEntry.pin.headerSide === "left" ? -1 : 1;
         handles.cameraGoal = {
-          pos: target.clone().add(new THREE.Vector3(dir * 2.2, 2.2, 2.4)),
+          pos: target.clone().add(new THREE.Vector3(dir * 2.0, 2.0, 2.2)),
           target,
         };
       }
@@ -804,7 +803,7 @@ export function ThreeBoardCanvas({
       if (cEntry) {
         const target = cEntry.mesh.position.clone();
         handles.cameraGoal = {
-          pos: target.clone().add(new THREE.Vector3(2.8, 3.0, 3.2)),
+          pos: target.clone().add(new THREE.Vector3(2.4, 2.6, 2.8)),
           target,
         };
       }
@@ -832,17 +831,17 @@ export function ThreeBoardCanvas({
   );
 
   return (
-    <div className="relative flex h-full min-h-[440px] w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#0b0d12]">
+    <div className="relative flex w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#0b0d12]">
       {/* Top Viewer HUD */}
-      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0d1016]/90 px-3.5 py-2 text-[11px] backdrop-blur-md">
+      <div className="z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0d1016]/95 px-3.5 py-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-lavender)]/30 bg-[var(--accent-lavender)]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--accent-lavender)]">
             <Box className="h-3 w-3" />
             {board.isPrimaryDemo ? "Primary Physical Demo" : "Multi-MCU Lab Model"}
           </span>
-          <span className="font-mono text-white/80">{board.name}</span>
+          <span className="font-mono text-white/85">{board.name}</span>
           <span className="hidden text-white/40 sm:inline">•</span>
-          <span className="hidden font-mono text-[10px] text-white/50 md:inline">
+          <span className="hidden font-mono text-[10px] text-white/55 md:inline">
             {board.exactMcu}
           </span>
         </div>
@@ -850,7 +849,7 @@ export function ThreeBoardCanvas({
         <button
           type="button"
           onClick={() => setViewFallback(showSvgMode ? "3d" : "svg")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 font-mono text-[10px] text-white/80 transition hover:bg-white/10"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 font-mono text-[10px] text-white/85 transition hover:bg-white/15"
         >
           {showSvgMode ? (
             <>
@@ -864,24 +863,34 @@ export function ThreeBoardCanvas({
         </button>
       </div>
 
-      {/* Main Viewport Area */}
-      <div className="relative flex-1">
+      {/* Fixed-Height Bounded Viewport (prevents oversized empty voids in both 3D & 2D modes) */}
+      <div className="relative h-[500px] w-full overflow-hidden lg:h-[560px]">
         {!showSvgMode ? (
           <div
+            key="viewport-3d"
             ref={containerRef}
-            className="h-full min-h-[380px] w-full select-none"
+            className="h-full w-full select-none"
             aria-label={`Interactive 3D hardware board model for ${board.name}`}
           />
         ) : (
-          /* Clean 2D Interactive SVG Pinout Fallback */
-          <div className="h-full min-h-[380px] overflow-auto bg-[#0b0d12] p-5">
-            <div className="mx-auto max-w-2xl rounded-xl border border-white/10 bg-[#12151e] p-5">
-              <div className="mb-4 flex items-center justify-between text-xs text-white/70">
-                <span className="font-mono font-semibold text-white">{board.name} — 2D Pinout Diagram</span>
-                <span className="font-mono text-[10px] text-white/50">Click any pin to inspect or wire</span>
+          /* Compact, Self-Contained 2D Pinout Fallback (zero empty space, zero horizontal scroll) */
+          <div
+            key="viewport-2d"
+            className="h-full w-full overflow-y-auto overflow-x-hidden bg-[#0b0d12] p-3 sm:p-4"
+          >
+            <div className="mx-auto w-full rounded-xl border border-white/10 bg-[#12151e] p-3.5 sm:p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2 text-xs text-white/75">
+                <span className="font-mono font-semibold text-white">
+                  {board.name} — Compact 2D Pinout Reference
+                </span>
+                <span className="font-mono text-[10px] text-white/50">
+                  Click any pin to inspect or wire
+                </span>
               </div>
-              <div className="grid grid-cols-3 items-start gap-3">
-                <div className="space-y-1.5">
+
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(115px,155px)_minmax(0,1fr)] items-start gap-2 sm:gap-3">
+                {/* Left Header Pins */}
+                <div className="space-y-1">
                   {leftPins.map((pin) => {
                     const isSelected = selectedPinId === pin.id || pendingSourcePinId === pin.id;
                     const isFw = firmwareConflictPinIds.includes(pin.id);
@@ -892,7 +901,7 @@ export function ThreeBoardCanvas({
                         key={pin.id}
                         type="button"
                         onClick={() => onSelectPin(pin.id)}
-                        className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1 text-left font-mono text-[11px] transition ${
+                        className={`flex w-full items-center justify-between gap-1 rounded border px-2 py-0.5 text-left font-mono text-[10px] transition ${
                           isSelected
                             ? "border-[var(--accent-amber)] bg-[var(--accent-amber)]/20 text-white"
                             : isFw
@@ -901,34 +910,36 @@ export function ThreeBoardCanvas({
                                 ? "border-amber-400 bg-amber-500/20 text-amber-100"
                                 : isMatch
                                   ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
-                                  : "border-white/10 bg-black/40 text-white/80 hover:border-white/30"
+                                  : "border-white/10 bg-black/40 text-white/85 hover:border-white/30"
                         }`}
                       >
-                        <span className="text-[10px] text-white/45">L{pin.headerIndex}</span>
-                        <span className="font-semibold">{pin.gpioId}</span>
-                        <span className="text-[10px] text-white/55">{pin.silkscreen}</span>
+                        <span className="shrink-0 text-[9px] text-white/45">L{pin.headerIndex}</span>
+                        <span className="truncate font-semibold">{pin.gpioId}</span>
+                        <span className="shrink-0 text-[9px] text-white/55">{pin.silkscreen}</span>
                       </button>
                     );
                   })}
                 </div>
 
-                {/* Central Silicon Package Representation */}
-                <div className="flex h-full flex-col items-center justify-center rounded-xl border border-white/15 bg-[#191d28] p-4 text-center">
-                  <div className="rounded-lg border border-white/20 bg-zinc-700/30 px-3 py-5 font-mono text-xs text-white/90">
+                {/* Central Module & Breakout Pins */}
+                <div className="sticky top-2 flex flex-col items-center rounded-xl border border-white/15 bg-[#191d28] p-2.5 text-center">
+                  <div className="w-full rounded-lg border border-white/20 bg-zinc-700/25 px-2 py-3 font-mono text-[11px] font-semibold text-white">
                     {board.moduleName}
-                    <div className="mt-1 text-[10px] text-white/50">{board.exactMcu}</div>
-                  </div>
-                  <div className="mt-4 w-full space-y-1.5">
-                    <div className="font-mono text-[10px] uppercase tracking-wider text-white/45">
-                      {activePeripheral.name}
+                    <div className="mt-0.5 truncate text-[9px] font-normal text-white/55">
+                      {board.exactMcu}
                     </div>
-                    <div className="flex flex-wrap justify-center gap-1.5">
+                  </div>
+                  <div className="mt-3 w-full space-y-1.5 border-t border-white/10 pt-2.5">
+                    <div className="font-mono text-[9px] uppercase tracking-wider text-white/50">
+                      {activePeripheral.category}
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-1">
                       {activePeripheral.pins.map((pp) => (
                         <button
                           key={pp.id}
                           type="button"
                           onClick={() => onSelectPeripheralPin(pp.id)}
-                          className="rounded border border-white/15 bg-white/5 px-2 py-1 font-mono text-[10px] text-white/85 hover:bg-white/15"
+                          className="rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-white/90 hover:bg-white/15"
                         >
                           {pp.pinLabel}
                         </button>
@@ -937,7 +948,8 @@ export function ThreeBoardCanvas({
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
+                {/* Right Header Pins */}
+                <div className="space-y-1">
                   {rightPins.map((pin) => {
                     const isSelected = selectedPinId === pin.id || pendingSourcePinId === pin.id;
                     const isFw = firmwareConflictPinIds.includes(pin.id);
@@ -948,7 +960,7 @@ export function ThreeBoardCanvas({
                         key={pin.id}
                         type="button"
                         onClick={() => onSelectPin(pin.id)}
-                        className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1 text-left font-mono text-[11px] transition ${
+                        className={`flex w-full items-center justify-between gap-1 rounded border px-2 py-0.5 text-left font-mono text-[10px] transition ${
                           isSelected
                             ? "border-[var(--accent-amber)] bg-[var(--accent-amber)]/20 text-white"
                             : isFw
@@ -957,12 +969,12 @@ export function ThreeBoardCanvas({
                                 ? "border-amber-400 bg-amber-500/20 text-amber-100"
                                 : isMatch
                                   ? "border-emerald-400 bg-emerald-500/20 text-emerald-100"
-                                  : "border-white/10 bg-black/40 text-white/80 hover:border-white/30"
+                                  : "border-white/10 bg-black/40 text-white/85 hover:border-white/30"
                         }`}
                       >
-                        <span className="text-[10px] text-white/55">{pin.silkscreen}</span>
-                        <span className="font-semibold">{pin.gpioId}</span>
-                        <span className="text-[10px] text-white/45">R{pin.headerIndex}</span>
+                        <span className="shrink-0 text-[9px] text-white/55">{pin.silkscreen}</span>
+                        <span className="truncate font-semibold">{pin.gpioId}</span>
+                        <span className="shrink-0 text-[9px] text-white/45">R{pin.headerIndex}</span>
                       </button>
                     );
                   })}
@@ -972,15 +984,18 @@ export function ThreeBoardCanvas({
           </div>
         )}
 
-        {/* Hovered Pin Floating Callout */}
+        {/* Floating Hovered Pin Callout with Anime.js pop */}
         {hoveredPin && (
-          <div className="pointer-events-none absolute top-3 left-3 z-20 max-w-xs rounded-xl border border-white/15 bg-[#0f131b]/95 px-3 py-2 shadow-xl backdrop-blur-md">
+          <div
+            ref={hudCardRef}
+            className="pointer-events-none absolute top-3 left-3 z-20 max-w-xs rounded-xl border border-white/15 bg-[#0f131b]/95 px-3 py-2 shadow-xl backdrop-blur-md"
+          >
             <div className="flex items-center gap-2 font-mono text-xs font-semibold text-white">
               <span>{hoveredPin.gpioId}</span>
               <span className="text-white/40">|</span>
               <span className="text-[var(--accent-amber)]">Silk: {hoveredPin.silkscreen}</span>
             </div>
-            <div className="mt-0.5 text-[11px] text-white/70">
+            <div className="mt-0.5 text-[11px] text-white/75">
               {hoveredPin.mcuPackagePin} • {hoveredPin.voltageDomain} •{" "}
               {hoveredPin.directionCapability.replace("_", " ")}
             </div>
@@ -990,27 +1005,27 @@ export function ThreeBoardCanvas({
           </div>
         )}
 
-        {/* Connection Mode Instruction Banner */}
+        {/* Wire Builder Guide Callout */}
         {interactionMode === "connection" && (
-          <div className="pointer-events-none absolute top-3 right-3 z-20 rounded-xl border border-cyan-400/35 bg-cyan-950/85 px-3 py-2 text-[11px] text-cyan-100 backdrop-blur-md">
+          <div className="pointer-events-none absolute top-3 right-3 z-20 rounded-xl border border-cyan-400/35 bg-cyan-950/90 px-3 py-2 text-[11px] text-cyan-100 backdrop-blur-md">
             <div className="flex items-center gap-1.5 font-mono font-semibold">
               <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
               {pendingSourcePinId
-                ? "Step 2: Click a Peripheral pin on the right breakout board"
-                : "Step 1: Click a Gold Pin on the MCU board"}
+                ? "Step 2: Click a Peripheral pin on the right breakout PCB"
+                : "Step 1: Click any gold Header Pin on the MCU board"}
             </div>
           </div>
         )}
       </div>
 
-      {/* Bottom Color Legend + Model Authenticity Disclosure */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0d1016]/95 px-3.5 py-2 text-[10px] text-white/60">
+      {/* Bottom Legend + Engineering Authenticity Notice */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#0d1016]/95 px-3.5 py-2 text-[10px] text-white/65">
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-[#34d399]" /> Matched Net
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Firmware Mismatch
+            <span className="h-2 w-2 rounded-full bg-[#fb7185]" /> Firmware Conflict
           </span>
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-full bg-[#f59e0b]" /> Electrical Warning
@@ -1022,7 +1037,7 @@ export function ThreeBoardCanvas({
             <span className="h-2 w-2 rounded-full bg-[#d97706]" /> Flash Reserved
           </span>
         </div>
-        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-white/45">
+        <span className="inline-flex items-center gap-1 font-mono text-[10px] text-white/50">
           <Eye className="h-3 w-3" /> {board.modelDisclaimer}
         </span>
       </div>
