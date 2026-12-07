@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { getDb, schema } from "@/db";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { logApiEvent } from "@/lib/logger";
 
 interface InquiryBody {
   name?: unknown;
@@ -10,6 +12,16 @@ interface InquiryBody {
 }
 
 export async function POST(request: Request) {
+  const start = performance.now();
+  const rl = checkRateLimit(request, "inquiries", 15, 60_000);
+  if (!rl.allowed) {
+    logApiEvent({ route: "/api/inquiries", status: 429, durationMs: performance.now() - start });
+    return NextResponse.json(
+      { error: "Too many inquiry submissions. Please wait briefly." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } },
+    );
+  }
+
   let body: InquiryBody;
   try {
     body = (await request.json()) as InquiryBody;

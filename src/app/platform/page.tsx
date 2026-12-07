@@ -3,6 +3,8 @@ import Link from "next/link";
 import { ArrowRight, CheckCircle2, Cpu, Radio, Terminal } from "lucide-react";
 import { Footer } from "@/components/layout/footer";
 import { Navbar } from "@/components/layout/navbar";
+import { ApplicationsSection } from "@/components/sections/applications-section";
+import { ArchitectureSection } from "@/components/sections/architecture-section";
 import { CapabilitiesSection } from "@/components/sections/capabilities-section";
 import { McuEcosystemSection } from "@/components/sections/mcu-ecosystem-section";
 import { MultiAgentSection } from "@/components/sections/multi-agent-section";
@@ -93,7 +95,9 @@ export default function PlatformPage() {
         </section>
 
         <CapabilitiesSection />
+        <ArchitectureSection />
         <MultiAgentSection />
+        <ApplicationsSection />
         <McuEcosystemSection />
       </main>
       <Footer />

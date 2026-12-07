@@ -10,19 +10,19 @@ import { cn } from "@/lib/utils";
 const NAV_ITEMS = [
   { href: "/", label: "Home" },
   { href: "/platform", label: "Platform" },
+  { href: "/#how-it-works", label: "How It Works" },
   { href: "/hardware", label: "Hardware" },
   { href: "/case-studies", label: "Case Studies" },
-  { href: "/benchmarks", label: "Benchmarks" },
-  { href: "/contact", label: "Contact" },
 ] as const;
 
 const MOBILE_ITEMS = [
   { href: "/", label: "Home" },
   { href: "/platform", label: "Platform" },
-  { href: "/technology", label: "Technology" },
-  { href: "/hardware", label: "Hardware Registry" },
+  { href: "/#how-it-works", label: "How It Works" },
+  { href: "/hardware", label: "Hardware" },
   { href: "/case-studies", label: "Case Studies" },
   { href: "/benchmarks", label: "Benchmarks" },
+  { href: "/technology", label: "Technology" },
   { href: "/contact", label: "Contact" },
 ] as const;
 
@@ -85,7 +85,11 @@ export function Navbar() {
         >
           {NAV_ITEMS.map((item) => {
             const isActive =
-              item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+              item.href === "/"
+                ? pathname === "/"
+                : item.href.startsWith("/#")
+                  ? false
+                  : pathname.startsWith(item.href);
 
             return (
               <Link
@@ -115,19 +119,22 @@ export function Navbar() {
           })}
         </nav>
 
-        {/* Right actions */}
+        {/* Right actions: Theme Toggle + Prominent Workspace CTA */}
         <div className="pointer-events-auto flex items-center gap-2">
           <ThemeToggle className="shadow-md backdrop-blur-md" />
 
           <Link
             href="/app"
+            aria-label="Open Workspace — Start Debugging"
             className={cn(
               "hidden sm:inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold shadow-lg transition-all duration-200 hover:scale-[1.02]",
-              "bg-[var(--hero-btn-bg)] text-[var(--hero-btn-text)] border border-[var(--border-strong)]",
+              pathname.startsWith("/app")
+                ? "bg-[var(--accent-lavender)] text-[#090a0f] border border-[var(--accent-lavender)]"
+                : "bg-[var(--hero-btn-bg)] text-[var(--hero-btn-text)] border border-[var(--border-strong)]",
             )}
           >
             <Terminal className="h-3.5 w-3.5" />
-            <span>Start Debugging</span>
+            <span>Workspace</span>
           </Link>
 
           <button
@@ -157,7 +164,11 @@ export function Navbar() {
           <div className="flex flex-col gap-1">
             {MOBILE_ITEMS.map((item) => {
               const isActive =
-                item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                item.href === "/"
+                  ? pathname === "/"
+                  : item.href.startsWith("/#")
+                    ? false
+                    : pathname.startsWith(item.href);
 
               return (
                 <Link
@@ -185,7 +196,7 @@ export function Navbar() {
                 className="flex w-full items-center justify-center gap-2 rounded-full bg-[var(--hero-btn-bg)] px-4 py-2.5 text-sm font-semibold text-[var(--hero-btn-text)]"
               >
                 <Terminal className="h-4 w-4" />
-                <span>Start Debugging</span>
+                <span>Workspace — Start Debugging</span>
               </Link>
             </div>
           </div>

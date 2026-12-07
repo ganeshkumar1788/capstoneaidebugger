@@ -176,16 +176,49 @@ def node_error_intel(state: InvestigationState) -> InvestigationState:
 def node_datasheet(state: InvestigationState) -> InvestigationState:
     adapter = state["adapter"]
     qdrant_url = os.getenv("QDRANT_URL", "").strip()
-    docs = [
-        {
-            "chunkId": f"doc-{i+1}",
-            "sourceDocument": f"{d['title']} ({d['version']})",
-            "sectionRef": d["section"],
-            "excerpt": d["excerpt"],
-            "relevanceTag": "Qdrant Vector Index" if qdrant_url else "Adapter Documentation Index",
-        }
-        for i, d in enumerate(adapter.get("documentation", []))
-    ]
+    docs: list[dict[str, Any]] = []
+    retrieval_mode = "Local adapter reference index"
+
+    if qdrant_url:
+        try:
+            from qdrant_client import QdrantClient
+
+            client = QdrantClient(url=qdrant_url, timeout=2.0)
+            collections = [c.name for c in client.get_collections().collections]
+            if "periscope_mcu_docs" in collections:
+                records, _ = client.scroll(
+                    collection_name="periscope_mcu_docs",
+                    limit=4,
+                    with_payload=True,
+                )
+                for i, rec in enumerate(records):
+                    p = rec.payload or {}
+                    docs.append(
+                        {
+                            "chunkId": f"qdrant-{i+1}",
+                            "sourceDocument": str(p.get("sourceDocument", adapter["familyName"])),
+                            "sectionRef": str(p.get("sectionRef", "Reference Manual")),
+                            "excerpt": str(p.get("excerpt", "")),
+                            "relevanceTag": "Qdrant Vector Index",
+                        }
+                    )
+                if docs:
+                    retrieval_mode = "Qdrant live collection (periscope_mcu_docs)"
+        except Exception:
+            docs = []
+
+    if not docs:
+        docs = [
+            {
+                "chunkId": f"doc-{i+1}",
+                "sourceDocument": f"{d['title']} ({d['version']})",
+                "sectionRef": d["section"],
+                "excerpt": d["excerpt"],
+                "relevanceTag": "Adapter Documentation Index",
+            }
+            for i, d in enumerate(adapter.get("documentation", []))
+        ]
+
     trace = list(state.get("agent_trace", []))
     trace.append(
         {
@@ -196,7 +229,7 @@ def node_datasheet(state: InvestigationState) -> InvestigationState:
             "outputs": [f"{len(docs)} doc reference(s)"],
             "evidenceRefs": [d["sourceDocument"] for d in docs],
             "summary": f"Retrieved {len(docs)} reference section(s) for {adapter['familyName']}.",
-            "confidenceQualifier": "Qdrant" if qdrant_url else "Local adapter reference index",
+            "confidenceQualifier": retrieval_mode,
         }
     )
     return {"docs": docs, "agent_trace": trace}
@@ -255,10 +288,30 @@ def node_cross_layer(state: InvestigationState) -> InvestigationState:
                     "recommendedVerification": f"Reassign firmware SDA/SCL to {sch_sda['mcuGpioOrPin']} and {sch_scl['mcuGpioOrPin']} and probe bus edges.",
                 }
             )
+            def _fmt_patch_line(raw_expr: str, assigned: str, target_norm: str) -> str:
+                m_esp = re.match(r"^GPIO(\d+)$", target_norm, re.IGNORECASE)
+                target_tok = (
+                    f"GPIO_NUM_{m_esp.group(1)}"
+                    if m_esp and ("GPIO_NUM_" in raw_expr or "I2C_" in raw_expr)
+                    else target_norm
+                )
+                m_dig = re.search(r"\d+", assigned)
+                if m_dig and f"GPIO_NUM_{m_dig.group(0)}" in raw_expr:
+                    return raw_expr.replace(f"GPIO_NUM_{m_dig.group(0)}", target_tok)
+                if assigned in raw_expr:
+                    return raw_expr.replace(assigned, target_tok)
+                rhs = re.search(r"(=\s*)([^,\s/]+)", raw_expr)
+                if rhs:
+                    return raw_expr.replace(
+                        f"{rhs.group(1)}{rhs.group(2)}",
+                        f"{rhs.group(1)}{target_tok} /* aligned from {rhs.group(2)} ({assigned}) */",
+                    )
+                return f"{raw_expr} -> {target_tok}"
+
             patch = {
                 "summary": f"Update firmware I2C pins in {fw_sda['filePath']} to match schematic ({sch_sda_n}, {sch_scl_n}).",
                 "beforeCode": f"{fw_sda['rawExpression']}\n{fw_scl['rawExpression']}",
-                "afterCode": f"{fw_sda['rawExpression'].replace(fw_sda['assignedPin'], sch_sda_n)}\n{fw_scl['rawExpression'].replace(fw_scl['assignedPin'], sch_scl_n)}",
+                "afterCode": f"{_fmt_patch_line(fw_sda['rawExpression'], fw_sda['assignedPin'], sch_sda_n)}\n{_fmt_patch_line(fw_scl['rawExpression'], fw_scl['assignedPin'], sch_scl_n)}",
             }
         else:
             findings.append(

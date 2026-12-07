@@ -24,6 +24,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { CodeViewer } from "@/components/workspace/code-viewer";
+import { HARDWARE_LAB_HANDOFF_KEY } from "@/components/hardware/hardware-lab-3d";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { HARDWARE_ADAPTER_REGISTRY, getHardwareAdapter } from "@/lib/hardware-adapters/registry";
 import type {
   CopiedErrorLogInput,
@@ -56,8 +59,21 @@ interface SchematicPageItem {
   sizeBytes: number;
   previewUrl?: string;
   extractedText?: string;
+  pages?: string[];
   extractionNote?: string;
 }
+
+const DEV_ENVIRONMENTS = [
+  "VS Code + PlatformIO",
+  "ESP-IDF Extension / CLI",
+  "Arduino IDE 2.x",
+  "STM32CubeIDE",
+  "MPLAB X IDE",
+  "Keil uVision / MDK",
+  "IAR Embedded Workbench",
+  "Raspberry Pi Pico / CMake",
+  "Zephyr West CLI",
+];
 
 const IDE_SOURCES = [
   "ESP-IDF Terminal",
@@ -170,6 +186,7 @@ export function WorkspacePreview() {
   const adapter = getHardwareAdapter(familyId);
   const [exactModel, setExactModel] = useState<string>(adapter.variants[0] ?? "ESP32");
   const [boardModel, setBoardModel] = useState<string>("ESP32-DevKitC-V4");
+  const [devEnvironment, setDevEnvironment] = useState<string>(DEV_ENVIRONMENTS[1]!);
   const [framework, setFramework] = useState<string>(adapter.frameworks[0] ?? "ESP-IDF v5.x");
   const [toolchain, setToolchain] = useState<string>(adapter.toolchains[0] ?? "xtensa-esp32-elf-gcc");
 
@@ -186,6 +203,7 @@ export function WorkspacePreview() {
   // Input 02 — Circuit Schematic
   const [schematicPages, setSchematicPages] = useState<SchematicPageItem[]>([]);
   const [activeSchematicIdx, setActiveSchematicIdx] = useState<number>(0);
+  const [activePdfPageIdx, setActivePdfPageIdx] = useState<number>(0);
   const [schematicZoom, setSchematicZoom] = useState<number>(1);
   const [connections, setConnections] = useState<SchematicConnectionRow[]>([]);
 
@@ -223,6 +241,67 @@ export function WorkspacePreview() {
         if (d) setHealth(d);
       })
       .catch(() => {});
+  }, []);
+
+  // Import active session exported from the 3D Hardware Intelligence Lab
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const raw = window.sessionStorage.getItem(HARDWARE_LAB_HANDOFF_KEY);
+    if (!raw) return;
+
+    const timerId = window.setTimeout(() => {
+      try {
+        const parsed = JSON.parse(raw) as {
+          mcuFamily?: SupportedMcuFamily;
+          exactModel?: string;
+          boardModel?: string;
+          firmwareFilename?: string;
+          firmwareCode?: string;
+          connections?: SchematicConnectionRow[];
+          symptomSummary?: string;
+        };
+        window.sessionStorage.removeItem(HARDWARE_LAB_HANDOFF_KEY);
+
+        if (parsed.mcuFamily) {
+          const nextAdapter = getHardwareAdapter(parsed.mcuFamily);
+          setFamilyId(parsed.mcuFamily);
+          setExactModel(parsed.exactModel || nextAdapter.variants[0] || nextAdapter.familyName);
+          setFramework(nextAdapter.frameworks[0] ?? "Custom");
+          setToolchain(nextAdapter.toolchains[0] ?? "GCC");
+        }
+        if (parsed.boardModel) {
+          setBoardModel(parsed.boardModel);
+        }
+        if (parsed.firmwareCode) {
+          setFirmwareFiles([
+            {
+              filename: parsed.firmwareFilename || "hardware_lab_session.c",
+              language: "c",
+              content: parsed.firmwareCode,
+            },
+          ]);
+          setActiveFirmwareIdx(0);
+          setPasteMode(false);
+        }
+        if (Array.isArray(parsed.connections) && parsed.connections.length > 0) {
+          setConnections(parsed.connections);
+        }
+        if (parsed.symptomSummary) {
+          setErrorLogs([
+            {
+              id: "lab-handoff-log",
+              sourceLabel: "3D Hardware Lab Handoff Context",
+              timestamp: "",
+              content: parsed.symptomSummary,
+            },
+          ]);
+        }
+      } catch {
+        window.sessionStorage.removeItem(HARDWARE_LAB_HANDOFF_KEY);
+      }
+    }, 0);
+
+    return () => window.clearTimeout(timerId);
   }, []);
 
   useEffect(() => {
@@ -296,20 +375,28 @@ export function WorkspacePreview() {
     setResolvedWithProof(false);
   };
 
-  async function uploadToServer(file: File): Promise<{
+  async function uploadToServer(
+    file: File,
+    kind: "firmware" | "schematic" | "screenshot",
+  ): Promise<{
     filename: string;
     sizeBytes: number;
     extractedText: string;
+    pages: string[];
+    extractedConnections: SchematicConnectionRow[];
     extractionNote: string;
   }> {
     const form = new FormData();
     form.append("file", file);
+    form.append("kind", kind);
     const res = await fetch("/api/upload", { method: "POST", body: form });
     const data = (await res.json()) as {
       error?: string;
       filename?: string;
       sizeBytes?: number;
       extractedText?: string;
+      pages?: string[];
+      extractedConnections?: SchematicConnectionRow[];
       extractionNote?: string;
     };
     if (!res.ok) {
@@ -319,25 +406,33 @@ export function WorkspacePreview() {
       filename: data.filename ?? file.name,
       sizeBytes: data.sizeBytes ?? file.size,
       extractedText: data.extractedText ?? "",
+      pages: Array.isArray(data.pages) ? data.pages : [],
+      extractedConnections: Array.isArray(data.extractedConnections)
+        ? data.extractedConnections
+        : [],
       extractionNote: data.extractionNote ?? "",
     };
   }
 
-  const handleFirmwareFiles = async (fileList: FileList | null) => {
+  const handleFirmwareFiles = async (fileList: FileList | null, replaceIndex?: number) => {
     if (!fileList || fileList.length === 0) return;
     setUploadError(null);
     setUploadingSlot("firmware");
     try {
       const added: FirmwareCodeInput[] = [];
       for (const file of Array.from(fileList)) {
-        const uploaded = await uploadToServer(file);
+        const uploaded = await uploadToServer(file, "firmware");
         added.push({
           filename: uploaded.filename,
           language: detectLanguage(uploaded.filename),
           content: uploaded.extractedText || (await file.text()),
         });
       }
-      setFirmwareFiles((prev) => [...prev, ...added]);
+      if (typeof replaceIndex === "number" && added[0]) {
+        setFirmwareFiles((prev) => prev.map((f, i) => (i === replaceIndex ? added[0]! : f)));
+      } else {
+        setFirmwareFiles((prev) => [...prev, ...added]);
+      }
       setPasteMode(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Firmware upload failed.");
@@ -367,7 +462,7 @@ export function WorkspacePreview() {
     setUploadingSlot("schematic");
     try {
       for (const file of Array.from(fileList)) {
-        const uploaded = await uploadToServer(file);
+        const uploaded = await uploadToServer(file, "schematic");
         let previewUrl: string | undefined;
         if (file.type.startsWith("image/")) {
           previewUrl = await new Promise<string>((resolve) => {
@@ -396,6 +491,10 @@ export function WorkspacePreview() {
             // Keep manual table intact
           }
         }
+        if (uploaded.extractedConnections.length > 0) {
+          setConnections((prev) => [...prev, ...uploaded.extractedConnections]);
+        }
+        setActivePdfPageIdx(0);
         setSchematicPages((prev) => [
           ...prev,
           {
@@ -404,6 +503,7 @@ export function WorkspacePreview() {
             sizeBytes: uploaded.sizeBytes,
             previewUrl,
             extractedText: uploaded.extractedText,
+            pages: uploaded.pages,
             extractionNote: uploaded.extractionNote,
           },
         ]);
@@ -421,7 +521,7 @@ export function WorkspacePreview() {
     setUploadingSlot("screenshot");
     try {
       for (const file of Array.from(fileList)) {
-        const uploaded = await uploadToServer(file);
+        const uploaded = await uploadToServer(file, "screenshot");
         const previewDataUrl = await new Promise<string>((resolve) => {
           const reader = new FileReader();
           reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
@@ -485,7 +585,7 @@ export function WorkspacePreview() {
             exactModel,
             boardModel,
             cpuArchitecture: adapter.cpuArchitecture,
-            framework,
+            framework: `${framework} (${devEnvironment})`,
             toolchain,
             documentationVersion: adapter.documentationVersion,
           },
@@ -578,7 +678,8 @@ export function WorkspacePreview() {
   const activeSchematic = schematicPages[activeSchematicIdx];
 
   return (
-    <div className="space-y-6">
+    <ErrorBoundary fallbackTitle="Diagnostic Workspace Recovery">
+      <div className="space-y-6">
       {/* Top Hardware Selection + Action Bar */}
       <section className="surface-panel rounded-2xl p-5 sm:p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
@@ -622,7 +723,7 @@ export function WorkspacePreview() {
         </div>
 
         {/* Hardware Selectors */}
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <div>
             <label htmlFor="hw-family" className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
               Manufacturer &amp; Family
@@ -670,6 +771,24 @@ export function WorkspacePreview() {
               onChange={(e) => setBoardModel(e.target.value)}
               className="mt-1 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
+          </div>
+
+          <div>
+            <label htmlFor="hw-env" className="block font-mono text-[10px] uppercase text-[var(--text-muted)]">
+              Dev Environment
+            </label>
+            <select
+              id="hw-env"
+              value={devEnvironment}
+              onChange={(e) => setDevEnvironment(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 text-xs text-[var(--text-primary)]"
+            >
+              {DEV_ENVIRONMENTS.map((env) => (
+                <option key={env} value={env}>
+                  {env}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -875,9 +994,31 @@ export function WorkspacePreview() {
                   ))}
                 </div>
                 {activeFirmware ? (
-                  <pre className="max-h-40 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
-                    <code>{activeFirmware.content}</code>
-                  </pre>
+                  <div className="space-y-2">
+                    <div className="flex justify-end">
+                      <label className="inline-flex cursor-pointer items-center gap-1 font-mono text-[10px] text-[var(--accent-lavender)] hover:underline">
+                        <Upload className="h-3 w-3" />
+                        <span>Replace File</span>
+                        <input
+                          type="file"
+                          accept=".c,.cpp,.h,.hpp,.ino,.py,.S,.s,.json,.yaml,.yml,.toml,.ini,.conf,.txt"
+                          onChange={(e) => void handleFirmwareFiles(e.target.files, activeFirmwareIdx)}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                    <CodeViewer
+                      filename={activeFirmware.filename}
+                      content={activeFirmware.content}
+                      onChange={(nextContent) =>
+                        setFirmwareFiles((prev) =>
+                          prev.map((f, i) =>
+                            i === activeFirmwareIdx ? { ...f, content: nextContent } : f,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
                 ) : null}
               </div>
             ) : null}
@@ -1015,6 +1156,40 @@ export function WorkspacePreview() {
                       style={{ transform: `scale(${schematicZoom})`, transformOrigin: "top left" }}
                       className="max-h-36 rounded object-contain transition-transform"
                     />
+                  </div>
+                ) : activeSchematic?.pages && activeSchematic.pages.length > 0 ? (
+                  <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3">
+                    <div className="flex items-center justify-between font-mono text-[10px] text-[var(--text-muted)]">
+                      <span>{activeSchematic.extractionNote}</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={activePdfPageIdx <= 0}
+                          onClick={() => setActivePdfPageIdx((p) => Math.max(0, p - 1))}
+                          className="rounded border border-[var(--border-subtle)] px-2 py-0.5 disabled:opacity-40 cursor-pointer"
+                        >
+                          ← Prev
+                        </button>
+                        <span>
+                          Page {activePdfPageIdx + 1} / {activeSchematic.pages.length}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={activePdfPageIdx >= activeSchematic.pages.length - 1}
+                          onClick={() =>
+                            setActivePdfPageIdx((p) =>
+                              Math.min((activeSchematic.pages?.length ?? 1) - 1, p + 1),
+                            )
+                          }
+                          className="rounded border border-[var(--border-subtle)] px-2 py-0.5 disabled:opacity-40 cursor-pointer"
+                        >
+                          Next →
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="max-h-36 overflow-auto font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                      <code>{activeSchematic.pages[activePdfPageIdx] || "(Empty PDF page)"}</code>
+                    </pre>
                   </div>
                 ) : activeSchematic?.extractionNote ? (
                   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
@@ -1874,6 +2049,7 @@ export function WorkspacePreview() {
           </details>
         </section>
       ) : null}
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -21,12 +22,13 @@ except Exception:
 
 try:
     from google import genai
+    from google.genai import types as genai_types
 
     GENAI_SDK_AVAILABLE = True
 except Exception:
     GENAI_SDK_AVAILABLE = False
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB per file
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB safety limit
 TEMP_UPLOAD_DIR = Path(__file__).parent / ".tmp_uploads"
 TEMP_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -36,7 +38,7 @@ ALLOWED_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".pdf", ".log", ".txt", ".csv",
 }
 
-app = FastAPI(title="PeriScope AI Diagnostic Backend", version="0.1.0")
+app = FastAPI(title="PeriScope AI Diagnostic Backend", version="0.2.0")
 
 cors_origins = [
     origin.strip()
@@ -79,7 +81,10 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/api/v1/upload/inspect")
-async def upload_inspect(file: UploadFile = File(...)) -> dict[str, Any]:
+async def upload_inspect(
+    file: UploadFile = File(...),
+    kind: str = Form("general"),
+) -> dict[str, Any]:
     raw_name = Path(file.filename or "upload.txt").name
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)
     ext = Path(safe_name).suffix.lower()
@@ -101,18 +106,23 @@ async def upload_inspect(file: UploadFile = File(...)) -> dict[str, Any]:
     temp_path.write_bytes(data)
 
     extracted_text = ""
+    pages: list[str] = []
+    extracted_connections: list[dict[str, Any]] = []
+    extraction_status = "extracted"
     extraction_note = "Stored safely for analysis (uploaded files are never executed)."
 
     if ext == ".pdf":
         if PYMUPDF_AVAILABLE:
             try:
                 doc = pymupdf.open(stream=data, filetype="pdf")
-                pages_text = [page.get_text() for page in doc]
-                extracted_text = "\n".join(pages_text)[:12000]
-                extraction_note = f"Extracted text from {len(doc)} PDF page(s) via PyMuPDF."
+                pages = [page.get_text()[:6000] for page in doc]
+                extracted_text = "\n\n--- Page Break ---\n\n".join(pages)[:16000]
+                extraction_note = f"Extracted {len(pages)} PDF page(s) via PyMuPDF."
             except Exception as exc:
-                extraction_note = f"PyMuPDF parse note: {exc}"
+                extraction_status = "error"
+                extraction_note = f"PyMuPDF parse failure: {exc}"
         else:
+            extraction_status = "unavailable"
             extraction_note = "PyMuPDF unavailable in current Python environment."
     elif ext in {".png", ".jpg", ".jpeg"}:
         gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -120,23 +130,59 @@ async def upload_inspect(file: UploadFile = File(...)) -> dict[str, Any]:
             try:
                 client = genai.Client(api_key=gemini_key)
                 mime = "image/png" if ext == ".png" else "image/jpeg"
-                resp = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=[
-                        {
-                            "inline_data": {"mime_type": mime, "data": data},
-                        },
-                        "Extract visible text, pin labels, or IDE error messages verbatim. If anything is blurry or unreadable, explicitly mark it [UNCERTAIN].",
-                    ],
-                )
-                extracted_text = resp.text or ""
-                extraction_note = "Extracted via Gemini multimodal vision."
+                image_part = genai_types.Part.from_bytes(data=data, mime_type=mime)
+
+                if kind == "schematic":
+                    prompt = (
+                        "Analyze this circuit schematic image conservatively. Extract ONLY clearly visible "
+                        "component-to-MCU connections as a JSON array of objects with keys: "
+                        "component, pin, mcuGpioOrPin, evidence, confidence ('high'|'medium'|'ambiguous'). "
+                        "If a connection is blurry or unreadable, mark confidence 'ambiguous' and NEVER guess pins."
+                    )
+                    resp = client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=[image_part, prompt],
+                    )
+                    raw = resp.text or ""
+                    extracted_text = raw
+                    json_match = re.search(r"\[[\s\S]*\]", raw)
+                    if json_match:
+                        parsed = json.loads(json_match.group(0))
+                        if isinstance(parsed, list):
+                            for idx, item in enumerate(parsed):
+                                if isinstance(item, dict):
+                                    extracted_connections.append(
+                                        {
+                                            "id": f"ai-conn-{idx}",
+                                            "component": str(item.get("component", "Unknown")),
+                                            "pin": str(item.get("pin", "PIN")),
+                                            "mcuGpioOrPin": str(item.get("mcuGpioOrPin", "UNCERTAIN")),
+                                            "evidence": str(item.get("evidence", f"Schematic {safe_name}")),
+                                            "confidence": item.get("confidence", "ambiguous")
+                                            if item.get("confidence") in {"high", "medium", "ambiguous"}
+                                            else "ambiguous",
+                                        }
+                                    )
+                    extraction_note = f"Schematic inspected via Gemini multimodal ({len(extracted_connections)} row(s)); review ambiguous rows."
+                else:
+                    prompt = (
+                        "Transcribe visible IDE error messages, filenames, line numbers, exception codes, and stack traces verbatim. "
+                        "Mark illegible portions [UNCERTAIN]."
+                    )
+                    resp = client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=[image_part, prompt],
+                    )
+                    extracted_text = resp.text or ""
+                    extraction_note = "Extracted screenshot text via Gemini multimodal OCR."
             except Exception as exc:
-                extraction_note = f"Gemini extraction fallback ({exc}); manual text edit enabled."
+                extraction_status = "fallback_manual"
+                extraction_note = f"Gemini multimodal extraction failed ({exc}); manual editing enabled."
         else:
-            extraction_note = "Original image preserved. Set server GEMINI_API_KEY for automatic multimodal OCR, or paste/edit extracted text manually."
+            extraction_status = "unavailable_requires_gemini_key"
+            extraction_note = "Original image preserved. Set GEMINI_API_KEY on server for automatic multimodal OCR/vision, or edit extracted text/table manually."
     else:
-        extracted_text = data.decode("utf-8", errors="replace")[:50000]
+        extracted_text = data.decode("utf-8", errors="replace")[:60000]
         extraction_note = "Decoded UTF-8 text safely for deterministic static parsing."
 
     return {
@@ -145,6 +191,10 @@ async def upload_inspect(file: UploadFile = File(...)) -> dict[str, Any]:
         "sizeBytes": len(data),
         "storageRef": temp_path.name,
         "extractedText": extracted_text,
+        "pages": pages,
+        "pageCount": len(pages),
+        "extractedConnections": extracted_connections,
+        "extractionStatus": extraction_status,
         "extractionNote": extraction_note,
     }
 

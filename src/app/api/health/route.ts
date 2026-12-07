@@ -1,12 +1,6 @@
 import { NextResponse } from "next/server";
 import { getDb } from "@/db";
-
-function getFastApiBaseUrl(): string {
-  const configured = process.env.FASTAPI_BACKEND_URL?.trim();
-  if (configured) return configured.replace(/\/$/, "");
-  if (process.env.NODE_ENV === "development") return "http://127.0.0.1:8000";
-  return "";
-}
+import { getFastApiBaseUrl } from "@/lib/fastapi-url";
 
 export async function GET() {
   const dbConfigured = Boolean(process.env.DATABASE_URL?.trim());

@@ -154,10 +154,67 @@ export function runDeterministicInvestigation(
         recommendedVerification: `Update firmware SDA/SCL assignments to ${schSda.mcuGpioOrPin} and ${schScl.mcuGpioOrPin}, flash target hardware, and confirm I2C clock activity and device ACK.`,
       });
 
+      const formatPinReplacement = (
+        rawExpr: string,
+        assigned: string,
+        targetNorm: string,
+        fieldPattern: RegExp,
+      ) => {
+        const espNum = targetNorm.match(/^GPIO(\d+)$/i)?.[1];
+        const targetToken =
+          espNum && /GPIO_NUM_|#define|I2C_/.test(rawExpr) ? `GPIO_NUM_${espNum}` : targetNorm;
+        const assignedDigits = assigned.match(/\d+/)?.[0];
+        if (assignedDigits && rawExpr.includes(`GPIO_NUM_${assignedDigits}`)) {
+          return rawExpr.replace(`GPIO_NUM_${assignedDigits}`, targetToken);
+        }
+        if (rawExpr.includes(assigned)) {
+          return rawExpr.replace(assigned, targetToken);
+        }
+        const fieldMatch = rawExpr.match(fieldPattern);
+        if (fieldMatch?.[1] && fieldMatch[2]) {
+          return rawExpr.replace(
+            `${fieldMatch[1]}${fieldMatch[2]}`,
+            `${fieldMatch[1]}${targetToken} /* aligned from ${fieldMatch[2]} (${assigned}) */`,
+          );
+        }
+        const rhsMatch = rawExpr.match(/(=\s*)([^,{\s/][^,\s/]*)/);
+        if (rhsMatch?.[1] && rhsMatch[2]) {
+          return rawExpr.replace(
+            `${rhsMatch[1]}${rhsMatch[2]}`,
+            `${rhsMatch[1]}${targetToken} /* aligned from ${rhsMatch[2]} (${assigned}) */`,
+          );
+        }
+        return `${rawExpr} -> ${targetToken}`;
+      };
+
+      const isSingleLineStruct = fwSda.rawExpression === fwScl.rawExpression;
+      const beforeCode = isSingleLineStruct
+        ? fwSda.rawExpression
+        : `${fwSda.rawExpression}\n${fwScl.rawExpression}`;
+      const afterSda = formatPinReplacement(
+        fwSda.rawExpression,
+        fwSda.assignedPin,
+        schSdaNorm,
+        /(\.sda_io_num\s*=\s*)([^,\s}]+)/,
+      );
+      const afterCode = isSingleLineStruct
+        ? formatPinReplacement(
+            afterSda,
+            fwScl.assignedPin,
+            schSclNorm,
+            /(\.scl_io_num\s*=\s*)([^,\s}]+)/,
+          )
+        : `${afterSda}\n${formatPinReplacement(
+            fwScl.rawExpression,
+            fwScl.assignedPin,
+            schSclNorm,
+            /(\.scl_io_num\s*=\s*)([^,\s}]+)/,
+          )}`;
+
       recommendedPatch = {
         summary: `Align firmware I2C pin definitions in ${fwSda.filePath} to match physical schematic connections (${schSda.mcuGpioOrPin}, ${schScl.mcuGpioOrPin}).`,
-        beforeCode: `${fwSda.rawExpression}\n${fwScl.rawExpression}`,
-        afterCode: `${fwSda.rawExpression.replace(fwSda.assignedPin, schSdaNorm)}\n${fwScl.rawExpression.replace(fwScl.assignedPin, schSclNorm)}`,
+        beforeCode,
+        afterCode,
       };
     } else {
       findings.push({

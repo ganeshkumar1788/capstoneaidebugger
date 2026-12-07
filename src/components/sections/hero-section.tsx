@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { ArrowRight, Cpu, Layers, Radio } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { motion, MotionConfig } from "motion/react";
 import { HeroHorizonCanvas } from "@/components/effects/hero-horizon-canvas";
 import { PLATFORM_INDICATORS } from "@/data/periscope-data";
@@ -58,28 +58,11 @@ export function HeroSection() {
 
         {/* Main Hero Centerpiece */}
         <div className="relative z-10 mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center px-4 text-center sm:px-6">
-          {/* Step 4: Brand & Signal Modality Pill */}
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.55, delay: 0.25 }}
-            className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/15 bg-[var(--bg-surface)]/85 p-1 pr-4 shadow-lg backdrop-blur-md"
-          >
-            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--hero-btn-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--hero-btn-text)]">
-              <Cpu className="h-3 w-3" />
-              <Layers className="h-3 w-3" />
-              <Radio className="h-3 w-3" />
-            </span>
-            <span className="font-mono text-[11px] tracking-wide text-[var(--text-primary)] sm:text-xs">
-              PeriScope AI • Hardware, Firmware &amp; Signal Correlation
-            </span>
-          </motion.div>
-
-          {/* Step 5: FluidType Liquid-Glass WebGL Display Headline */}
+          {/* FluidType Liquid-Glass WebGL Display Headline */}
           <motion.div
             initial={{ opacity: 0, scale: 0.985 }}
             animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.75, delay: 0.35 }}
+            transition={{ duration: 0.75, delay: 0.2 }}
             className="w-full"
           >
             <FluidType
@@ -88,16 +71,22 @@ export function HeroSection() {
             />
           </motion.div>
 
-          {/* Step 6: Supporting Text */}
-          <motion.p
+          {/* Step 6: Product Subhead & Supporting Text */}
+          <motion.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6, delay: 0.55 }}
-            className="mt-4 max-w-2xl text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base md:text-lg"
+            className="mt-4 max-w-2xl space-y-2"
           >
-            PeriScope AI investigates embedded hardware and firmware failures by correlating source
-            code, circuit schematics, vendor datasheets, IDE screenshots, and communication logs.
-          </motion.p>
+            <p className="font-display text-base font-medium tracking-tight text-[var(--text-primary)] sm:text-lg">
+              Find the Root Cause of Embedded System Failures.
+            </p>
+            <p className="text-sm leading-relaxed text-[var(--text-secondary)] sm:text-base">
+              Submit firmware code, circuit schematics, IDE error screenshots, and copied logs to
+              correlate hardware and software evidence across ESP32, STM32, AVR, RP2040, and
+              multi-MCU systems.
+            </p>
+          </motion.div>
 
           {/* Step 7: Primary & Secondary CTAs */}
           <motion.div

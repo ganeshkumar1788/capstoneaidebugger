@@ -1,12 +1,14 @@
 import type { Metadata } from "next";
 import { Footer } from "@/components/layout/footer";
 import { Navbar } from "@/components/layout/navbar";
+import { HardwareLab3D } from "@/components/hardware/hardware-lab-3d";
 import { HardwareRegistryView } from "@/components/sections/hardware-registry-view";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 
 export const metadata: Metadata = {
-  title: "Hardware Registry",
+  title: "Hardware Intelligence Lab & Registry",
   description:
-    "Universal microcontroller capability registry with transparent adapter maturity levels across Espressif, STM32, Microchip, Raspberry Pi, Nordic, NXP, TI, Renesas, and Infineon.",
+    "Interactive Three.js 3D pin-to-pin hardware lab, deterministic electrical rule engine, and universal microcontroller Knowledge Adapter registry.",
 };
 
 const PROGRESSIVE_ROADMAP = [
@@ -51,8 +53,15 @@ export default function HardwarePage() {
           </p>
         </div>
 
+        {/* Interactive 3D Hardware Intelligence Lab & Pin-to-Pin Rule Engine */}
+        <div className="mt-10">
+          <ErrorBoundary fallbackTitle="3D Hardware Lab Recovery">
+            <HardwareLab3D />
+          </ErrorBoundary>
+        </div>
+
         {/* Progressive Validation Strategy */}
-        <div className="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {PROGRESSIVE_ROADMAP.map((stage) => (
             <div key={stage.phase} className="surface-panel rounded-2xl p-5">
               <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--accent-rose)]">

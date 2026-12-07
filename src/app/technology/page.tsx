@@ -47,6 +47,63 @@ export interface InvestigationRequestPayload {
   errorLogs: Array<{ id: string; sourceLabel: string; content: string }>;
 }`;
 
+const EVIDENCE_GRAPH_NODES = [
+  { layer: "01", node: "MCU Family", detail: "Vendor adapter (ESP32, STM32, RP2040, AVR)" },
+  { layer: "02", node: "Development Board", detail: "ESP32-DevKitC V4 header slot coordinates" },
+  { layer: "03", node: "Pin Metadata", detail: "Package pin vs GPIO pad, voltage, input-only, flash" },
+  { layer: "04", node: "Signal Net", detail: "I2C_SDA ↔ GPIO21 / I2C_SCL ↔ GPIO22 (Physical)" },
+  { layer: "05", node: "External Component", detail: "BME280 / SCD41 Sensor (3.3V open-drain 0x76)" },
+  { layer: "06", node: "Firmware Assignment", detail: "sda_io_num = GPIO18 / scl_io_num = GPIO19 (Conflict!)" },
+  { layer: "07", node: "Error Signature", detail: "ESP_ERR_TIMEOUT / NACK on I2C_NUM_0 bus" },
+  { layer: "08", node: "Reference Doc", detail: "ESP32 TRM v5.1 §4.2 & §11 • DevKitC V4 Schematic" },
+  { layer: "09", node: "Verification Outcome", detail: "Probe GPIO21 vs GPIO18, align pins, re-verify" },
+];
+
+const IEEE_LITERATURE_MATRIX = [
+  {
+    citation: "Zhang et al., 2024 • AutoChip (IEEE TCAS-I)",
+    doi: "10.1109/TCSI.2024.3487486",
+    focus: "Iterative Verilog/HDL synthesis using LLM generation and simulation compiler feedback.",
+    gap: "Focuses on RTL simulation rather than correlating C/C++ firmware, board schematics, and physical sensor bus faults.",
+    contribution: "Cross-layer correlation between firmware pin initialization, board-level schematic nets, and runtime bus error signatures.",
+  },
+  {
+    citation: "Hwang et al., 2025 • Hardware Debugging with LLMs (CASCON)",
+    doi: "10.1109/CASCON66301.2025.00044",
+    focus: "Interactive natural-language LLM assistance for debugging hardware design errors.",
+    gap: "Lacks structured pin-to-pin connection graphs, deterministic voltage/strapping rule validation, and hardware verification gates.",
+    contribution: "Deterministic electrical & pin-multiplexing rule engine paired with observed/inferred/unknown evidence separation.",
+  },
+  {
+    citation: "Al-Hawawreh et al., 2022 • Embedded IoT Firmware Analysis (IEEE IoT-J)",
+    doi: "10.1109/JIOT.2022.3163606",
+    focus: "Automated firmware inspection for IoT device vulnerabilities and behavioral anomalies.",
+    gap: "Analyzes firmware binaries/code in isolation without physical schematic wiring context or multi-MCU Knowledge Adapters.",
+    contribution: "Modular per-family Knowledge Adapters (ESP32, STM32, RP2040, AVR) correlated against physical wiring netlists.",
+  },
+  {
+    citation: "Thakur et al., 2024 • VeriGen (IEEE / Design Automation)",
+    doi: "Pre-silicon HDL benchmark",
+    focus: "Domain-adapted language models fine-tuned for Verilog hardware description generation.",
+    gap: "Pre-silicon HDL generation does not diagnose deployed PCB wiring faults, pull-up deficits, or strapping pin conflicts.",
+    contribution: "Interactive Three.js 3D physical board model + datasheet-cited pin diagnostics and guided measurement closure.",
+  },
+  {
+    citation: "Yan et al., 2025 • AssertLLM (IEEE / Hardware Verification)",
+    doi: "Specification-to-SVA research",
+    focus: "Generating formal SystemVerilog Verification Assertions from textual architectural specs.",
+    gap: "Targets pre-silicon SVA testbenches instead of board bring-up telemetry and multimeter/logic-analyzer triage.",
+    contribution: "Structured hardware-in-the-loop verification prompts requiring user measurement confirmation before closure.",
+  },
+  {
+    citation: "Lin et al., 2025 & Recent Multi-Agent Embedded AI Systems (2026)",
+    doi: "Tool-augmented bug triage",
+    focus: "Multi-agent LLM orchestration for software/hardware defect localization.",
+    gap: "Unconstrained agents can invent register facts or claim fixes prematurely without deterministic checks.",
+    contribution: "8-stage deterministic-first LangGraph pipeline enforcing versioned reference docs and transparent validation maturity.",
+  },
+];
+
 export default function TechnologyPage() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -140,6 +197,113 @@ export default function TechnologyPage() {
         </section>
 
         <ArchitectureSection />
+
+        {/* Cross-Layer Evidence Graph View */}
+        <section className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+          <div className="surface-panel rounded-3xl p-6 sm:p-8">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--accent-emerald)]">
+                  Cross-Layer Evidence Graph Architecture
+                </span>
+                <h2 className="mt-1 font-display text-2xl font-semibold sm:text-3xl">
+                  From Silicon Metadata to Physical Verification Closure
+                </h2>
+              </div>
+              <Link
+                href="/hardware"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--hero-btn-bg)] px-4 py-2 font-mono text-xs font-semibold text-[var(--hero-btn-text)] transition hover:opacity-90"
+              >
+                Explore 3D Pin Graph <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+            <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
+              Instead of flat text concatenation, PeriScope AI constructs a 9-layer directed
+              evidence graph tying board geometry, pin electrical constraints, physical signal nets,
+              firmware assignments, runtime error signatures, and verification steps together.
+            </p>
+
+            <div className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {EVIDENCE_GRAPH_NODES.map((item) => {
+                const isConflict = item.layer === "04" || item.layer === "06";
+                return (
+                  <div
+                    key={item.layer}
+                    className={`rounded-2xl border p-4 ${
+                      isConflict
+                        ? "border-[var(--accent-rose)]/50 bg-[var(--accent-rose)]/10"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-graphite)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                        Layer {item.layer}
+                      </span>
+                      {isConflict && (
+                        <span className="rounded bg-[var(--accent-rose)]/20 px-2 py-0.5 font-mono text-[9px] text-[var(--accent-rose)]">
+                          Correlation Pair
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1.5 font-display text-base font-semibold text-[var(--text-primary)]">
+                      {item.node}
+                    </div>
+                    <div className="mt-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                      {item.detail}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* IEEE Literature Review & Research Gap Matrix */}
+        <section className="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+          <div className="mb-8 max-w-3xl space-y-2">
+            <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-[var(--accent-lavender)]">
+              Research Positioning & Academic Rigor
+            </span>
+            <h2 className="font-display text-3xl font-semibold tracking-tight">
+              IEEE Literature Review & Research Gap Matrix
+            </h2>
+            <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
+              Comparison of published IEEE/design-automation LLM hardware systems against PeriScope
+              AI&apos;s multimodal embedded hardware-firmware diagnostic architecture.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            <table className="w-full min-w-[760px] text-left text-xs">
+              <thead className="border-b border-[var(--border-subtle)] bg-[var(--bg-graphite)] font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-4 py-3.5">Reference & Identifier</th>
+                  <th className="px-4 py-3.5">Primary Focus</th>
+                  <th className="px-4 py-3.5">Observed Research Gap</th>
+                  <th className="px-4 py-3.5">PeriScope AI Contribution</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {IEEE_LITERATURE_MATRIX.map((row) => (
+                  <tr key={row.citation} className="align-top">
+                    <td className="px-4 py-4">
+                      <div className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                        {row.citation}
+                      </div>
+                      <div className="mt-1 font-mono text-[10px] text-[var(--accent-lavender)]">
+                        {row.doi}
+                      </div>
+                    </td>
+                    <td className="px-4 py-4 text-[var(--text-secondary)]">{row.focus}</td>
+                    <td className="px-4 py-4 text-[var(--accent-amber)]">{row.gap}</td>
+                    <td className="px-4 py-4 text-[var(--accent-emerald)]">{row.contribution}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
         <TechStackSection />
       </main>
       <Footer />

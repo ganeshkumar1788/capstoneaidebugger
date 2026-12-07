@@ -7,7 +7,7 @@ import type {
 } from "@/lib/backend-contracts";
 
 function normalizePinToken(raw: string, macros: Record<string, string>): string {
-  const trimmed = raw.trim().replace(/[;,)]+$/, "");
+  const trimmed = raw.trim().replace(/[;,)}]+$/g, "").trim();
   if (macros[trimmed]) {
     return normalizePinToken(macros[trimmed]!, {});
   }
@@ -65,7 +65,7 @@ export function analyzeFirmwareDeterministically(
       const lineNumber = idx + 1;
 
       // ESP32 / ESP-IDF I2C struct fields
-      const sdaMatch = line.match(/\.sda_io_num\s*=\s*([^,\n/]+)/);
+      const sdaMatch = line.match(/\.sda_io_num\s*=\s*([^,}\n/]+)/);
       if (sdaMatch?.[1]) {
         const assignedPin = normalizePinToken(sdaMatch[1], macroMap);
         pinAssignments.push({
@@ -78,7 +78,7 @@ export function analyzeFirmwareDeterministically(
         });
       }
 
-      const sclMatch = line.match(/\.scl_io_num\s*=\s*([^,\n/]+)/);
+      const sclMatch = line.match(/\.scl_io_num\s*=\s*([^,}\n/]+)/);
       if (sclMatch?.[1]) {
         const assignedPin = normalizePinToken(sclMatch[1], macroMap);
         pinAssignments.push({
